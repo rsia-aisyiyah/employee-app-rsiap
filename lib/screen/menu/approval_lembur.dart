@@ -23,9 +23,11 @@ class _ApprovalLemburScreenState extends State<ApprovalLemburScreen>
   bool _isLoading = true;
   List _allData = [];
   List _departments = [];
+  List _authorizedDepartments = [];
   Map _bio = {};
   
   // Filters
+  bool _isSdi = false;
   bool _isDeptLocked = false;
   String? _selectedDept = 'all';
   int _selectedMonth = DateTime.now().month;
@@ -78,13 +80,15 @@ class _ApprovalLemburScreenState extends State<ApprovalLemburScreen>
         _bio = body['data'] ?? {};
         
         final String? userDept = _bio['departemen']?.toString();
-        // Lock department if it is not '-' (only SDI with '-' can select other units)
-        if (userDept != null && userDept != '-') {
-          _isDeptLocked = true;
-          _selectedDept = userDept;
-        } else {
+        // Keep 'all' initially so API resolves rsia_mapping_jabatan / fallback / SDI scope cleanly
+        if (userDept == null || userDept == '-') {
+          _isSdi = true;
           _isDeptLocked = false;
           _selectedDept = 'all';
+        } else {
+          _isSdi = false;
+          _isDeptLocked = userDept != 'DIR';
+          _selectedDept = userDept == 'DIR' ? 'all' : userDept;
         }
       }
     } catch (e) {
@@ -127,6 +131,19 @@ class _ApprovalLemburScreenState extends State<ApprovalLemburScreen>
         setState(() {
           // Response is paginated under data.data
           _allData = body['data']?['data'] ?? [];
+          if (body['is_sdi'] is bool) {
+            _isSdi = body['is_sdi'] == true;
+          }
+          if (body['authorized_departments'] is List) {
+            _authorizedDepartments = List.from(body['authorized_departments']);
+            _isDeptLocked = !_isSdi && _authorizedDepartments.length <= 1;
+            if (!_isSdi && _authorizedDepartments.length == 1) {
+              _selectedDept = _authorizedDepartments[0]['dep_id']?.toString();
+            } else if (_selectedDept != 'all' &&
+                !_authorizedDepartments.any((d) => d['dep_id']?.toString() == _selectedDept)) {
+              _selectedDept = 'all';
+            }
+          }
         });
       } else {
         final body = json.decode(res.body);
@@ -154,19 +171,28 @@ class _ApprovalLemburScreenState extends State<ApprovalLemburScreen>
     final String? employeeNik = item['pegawai']?['nik']?.toString();
 
     if (status == 'PENGAJUAN') {
-      // Coordinator level approval
-      if (!_isDeptLocked) return true; // SDI / Admin bypass
-      
-      // Exception: Allow DM5 (Kamar Operasi) coordinator to approve Eni Rusmawati (nik 2.401.0502)
-      if (userDept == 'DM5' && employeeNik == '2.401.0502') {
-        return true;
+      if (_isSdi) return true;
+
+      final List<String> allowedDepts = _authorizedDepartments
+          .map((d) => d['dep_id']?.toString() ?? '')
+          .where((id) => id.isNotEmpty)
+          .toList();
+      final bool hasDm5Scope = userDept == 'DM5' || allowedDepts.contains('DM5');
+
+      // Exception: Eni Rusmawati (2.401.0502) is moved from DIR to DM5
+      if (employeeNik == '2.401.0502') {
+        return hasDm5Scope;
       }
-      
+
+      if (allowedDepts.isNotEmpty) {
+        return allowedDepts.contains(employeeDept);
+      }
+
       return userDept == employeeDept;
     }
     if (status == 'ACC1') {
-      // SDI level approval (unlocked accounts only)
-      return !_isDeptLocked;
+      // SDI level approval
+      return _isSdi;
     }
     return false;
   }
@@ -631,7 +657,7 @@ class _ApprovalLemburScreenState extends State<ApprovalLemburScreen>
                       value: _selectedDept,
                       isExpanded: true,
                       disabledHint: Text(
-                        _departments.firstWhere(
+                        (_authorizedDepartments.isNotEmpty ? _authorizedDepartments : _departments).firstWhere(
                           (d) => d['dep_id'] == _selectedDept,
                           orElse: () => {'nama': _selectedDept ?? ''},
                         )['nama'],
@@ -641,8 +667,8 @@ class _ApprovalLemburScreenState extends State<ApprovalLemburScreen>
                       items: _isDeptLocked
                           ? null
                           : [
-                              const DropdownMenuItem(value: 'all', child: Text("Semua Unit")),
-                              ..._departments.map((d) {
+                              DropdownMenuItem(value: 'all', child: Text(_isSdi ? "Semua Unit" : "Semua Unit Bawahan")),
+                              ...(_isSdi ? _departments : _authorizedDepartments).map((d) {
                                 return DropdownMenuItem(
                                   value: d['dep_id'].toString(),
                                   child: Text(d['nama'].toString(), overflow: TextOverflow.ellipsis),

@@ -472,27 +472,33 @@ class _HomePageState extends State<HomePage> {
         return;
       }
 
-      // 2. Ambil departemen user dari bio
+      // 2. Backend scopes by rsia_mapping_jabatan / fallback unit / all for SDI ('-')
       final userDept = _bio['departemen']?.toString();
       final now = DateTime.now();
 
-      String url = "/sdi/lembur/approval?limit=20&status=PENGAJUAN&month=${now.month}&year=${now.year}";
-      if (userDept != null && userDept != '-' && userDept.isNotEmpty) {
-        url += "&departemen=$userDept";
-      }
+      final String url = "/sdi/lembur/approval?limit=20&status=PENGAJUAN&month=${now.month}&year=${now.year}";
 
       final res = await Api().getData(url);
       if (res.statusCode == 200) {
         final body = json.decode(res.body);
         final list = body['data']?['data'] ?? body['data'] ?? [];
+        final bool isSdi = body['is_sdi'] == true;
+        final List<String> allowedDepts = (body['authorized_departments'] is List)
+            ? (body['authorized_departments'] as List)
+                .map((d) => d['dep_id']?.toString() ?? '')
+                .where((id) => id.isNotEmpty)
+                .toList()
+            : [];
+        final bool hasDm5Scope = userDept == 'DM5' || allowedDepts.contains('DM5');
+
         if (list is List) {
-          // 3. Filter ketat: pastikan hanya pengajuan dari unit sendiri (kecuali role SDI '-')
+          // 3. Filter ketat: sesuai authorized_departments / unit sendiri + pengecualian DM5 (Eni Rusmawati)
           final filtered = list.where((item) {
-            if (userDept == null || userDept == '-' || userDept.isEmpty) return true;
+            if (isSdi || userDept == null || userDept == '-' || userDept.isEmpty) return true;
             final empDept = item['pegawai']?['departemen']?.toString();
             final empNik = item['pegawai']?['nik']?.toString();
-            // Pengecualian khusus RSIA: DM5 (Kamar Operasi) boleh approve Eni Rusmawati
-            if (userDept == 'DM5' && empNik == '2.401.0502') return true;
+            if (empNik == '2.401.0502') return hasDm5Scope;
+            if (allowedDepts.isNotEmpty) return allowedDepts.contains(empDept);
             return empDept == userDept;
           }).toList();
 
