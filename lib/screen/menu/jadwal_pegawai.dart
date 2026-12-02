@@ -146,7 +146,7 @@ class _JadwalPegawaiState extends State<JadwalPegawai> {
   Future<void> _fetchEmployees() async {
     try {
       String url =
-          '/sdi/jadwal-pegawai?bulan=$selectedMonth&tahun=$selectedYear';
+          '/sdi/jadwal-pegawai?bulan=$selectedMonth&tahun=$selectedYear&mode=final';
       if (selectedDept != null && selectedDept != 'all') {
         url += '&departemen=$selectedDept';
       }

@@ -108,7 +108,7 @@ class _PresensiDokterState extends State<PresensiDokter> with SingleTickerProvid
       // 3. Check Today's Schedule
       DateTime now = DateTime.now();
       String statusPath =
-          '/sdi/jadwal-pegawai?bulan=${now.month}&tahun=${now.year}&nik=${box.read('sub')}';
+          '/sdi/jadwal-pegawai?bulan=${now.month}&tahun=${now.year}&nik=${box.read('sub')}&mode=final';
       var scheduleRes = await Api().getData(statusPath);
 
       if (scheduleRes.statusCode == 200) {
@@ -152,7 +152,7 @@ class _PresensiDokterState extends State<PresensiDokter> with SingleTickerProvid
 
     try {
       // Fetch from jadwal-pegawai to get the integer 'id' used by the database
-      var res = await Api().getData("/sdi/jadwal-pegawai?nik=$nik");
+      var res = await Api().getData("/sdi/jadwal-pegawai?nik=$nik&mode=final");
       if (res.statusCode == 200) {
         var body = json.decode(res.body);
         if (body['success'] == true && body['data'].isNotEmpty) {

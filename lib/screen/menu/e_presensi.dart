@@ -353,7 +353,7 @@ class _EPresensiScreenState extends State<EPresensiScreen>
     try {
       DateTime now = DateTime.now();
       String nik = box.read('sub')?.toString() ?? '';
-      String path = '/sdi/jadwal-pegawai?bulan=${now.month}&tahun=${now.year}&nik=$nik';
+      String path = '/sdi/jadwal-pegawai?bulan=${now.month}&tahun=${now.year}&nik=$nik&mode=final';
       var res = await Api().getData(path);
       if (res.statusCode == 200) {
         var body = json.decode(res.body);
