@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -24,6 +25,7 @@ import 'package:rsia_employee_app/screen/menu/surat_internal/surat_internal_scre
 import 'package:rsia_employee_app/components/cards/card_mading_board.dart';
 import 'package:rsia_employee_app/screen/menu/approval_cuti.dart';
 import 'package:rsia_employee_app/screen/menu/approval_lembur.dart';
+import 'package:rsia_employee_app/screen/menu/presensi_dokter_dpjp.dart';
 import 'package:rsia_employee_app/components/cards/card_helpdesk_ticket.dart';
 
 class _MenuCategory {
@@ -58,6 +60,8 @@ class _HomePageState extends State<HomePage> {
   Map _bio = {};
   Map _jadwal = {};
   Map _rekapPresensi = {};
+  Map<String, dynamic> _dpjpStatus = {};
+  bool _dpjpFetchTriggered = false;
   List _menus = [];
   List<String> _favoriteKeys = [];
   Timer? _timer;
@@ -87,12 +91,32 @@ class _HomePageState extends State<HomePage> {
 
   // ── Mood ────────────────────────────────────────────────────────────────
   bool _moodDone = false;
-  String? _todayMood;  // 'berat' | 'kurang_oke' | 'baik' | 'luar_biasa'
+  String? _todayMood; // 'berat' | 'kurang_oke' | 'baik' | 'luar_biasa'
   final List<Map<String, dynamic>> _moodOptions = [
-    {'label': 'Berat',     'emoji': '😔', 'value': 'berat',      'color': const Color(0xFFEF4444)},
-    {'label': 'Kurang oke','emoji': '😐', 'value': 'kurang_oke', 'color': const Color(0xFFEAB308)},
-    {'label': 'Baik',      'emoji': '😊', 'value': 'baik',       'color': const Color(0xFF0EA5E9)},
-    {'label': 'Luar biasa!','emoji': '🤩','value': 'luar_biasa', 'color': const Color(0xFF10B981)},
+    {
+      'label': 'Berat',
+      'emoji': '😔',
+      'value': 'berat',
+      'color': const Color(0xFFEF4444)
+    },
+    {
+      'label': 'Kurang oke',
+      'emoji': '😐',
+      'value': 'kurang_oke',
+      'color': const Color(0xFFEAB308)
+    },
+    {
+      'label': 'Baik',
+      'emoji': '😊',
+      'value': 'baik',
+      'color': const Color(0xFF0EA5E9)
+    },
+    {
+      'label': 'Luar biasa!',
+      'emoji': '🤩',
+      'value': 'luar_biasa',
+      'color': const Color(0xFF10B981)
+    },
   ];
 
   @override
@@ -127,9 +151,13 @@ class _HomePageState extends State<HomePage> {
     }
 
     await _getBio();
-    await _getJadwal();
-    await _getPresensiStatus();
     await _getMenus();
+    if (_hasDpjpAccess) {
+      await _getDpjpStatus();
+    } else {
+      await _getJadwal();
+      await _getPresensiStatus();
+    }
     await _getMoodStatus();
     await _getUpcomingUndangan();
     await _getAssignedTindakLanjut();
@@ -210,6 +238,48 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  bool get _hasDpjpAccess {
+    bool checkList(List items) {
+      for (final m in items) {
+        if (m is Map) {
+          final route = (m['route'] ?? m['url'] ?? '').toString().toLowerCase();
+          if (route == 'presensi_dokter_dpjp' ||
+              route == 'menu_presensi_dpjp' ||
+              route == 'menu_presensi_dokter_dpjp' ||
+              route == 'dokter_dpjp') {
+            return true;
+          }
+          if (m['children'] is List && checkList(m['children'] as List)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    return checkList(_menus);
+  }
+
+  Future<void> _getDpjpStatus() async {
+    final targetNik = (_bio['nik'] ?? box.read('sub') ?? '').toString().trim();
+    if (targetNik.isEmpty) return;
+
+    try {
+      final res =
+          await Api().getData("/presensi-dokter-dpjp/status?nik=$targetNik");
+      if (res.statusCode == 200) {
+        final body = json.decode(res.body);
+        if (body['success'] == true && body['data'] is Map && mounted) {
+          setState(() {
+            _dpjpStatus = Map<String, dynamic>.from(body['data'] as Map);
+          });
+        }
+      }
+    } catch (e) {
+      debugPrint("DEBUG DPJP STATUS: Error fetching status: $e");
+    }
+  }
+
   Future<void> _getMenus() async {
     try {
       var res =
@@ -236,8 +306,8 @@ class _HomePageState extends State<HomePage> {
         final body = json.decode(res.body);
         if (mounted) {
           setState(() {
-            _moodDone   = body['already_done'] == true;
-            _todayMood  = body['data']?['mood'];
+            _moodDone = body['already_done'] == true;
+            _todayMood = body['data']?['mood'];
           });
         }
       }
@@ -299,8 +369,10 @@ class _HomePageState extends State<HomePage> {
 
         // Sort upcoming ascending (soonest event first)
         upcoming.sort((a, b) {
-          final da = DateTime.tryParse(a['tanggal']?.toString() ?? '') ?? DateTime(2099);
-          final db = DateTime.tryParse(b['tanggal']?.toString() ?? '') ?? DateTime(2099);
+          final da = DateTime.tryParse(a['tanggal']?.toString() ?? '') ??
+              DateTime(2099);
+          final db = DateTime.tryParse(b['tanggal']?.toString() ?? '') ??
+              DateTime(2099);
           return da.compareTo(db);
         });
 
@@ -319,18 +391,21 @@ class _HomePageState extends State<HomePage> {
     try {
       final nik = box.read('sub');
       if (nik == null) return;
-      var res = await Api().getData('/undangan/tindak-lanjut/saya?status=active');
+      var res =
+          await Api().getData('/undangan/tindak-lanjut/saya?status=active');
       if (res.statusCode == 200) {
         var body = json.decode(res.body);
         List rawList = body['data'] ?? [];
-        List<Map<String, dynamic>> items = rawList
-            .map((e) => Map<String, dynamic>.from(e))
-            .where((item) {
-              final pct = int.tryParse(item['progress_percent']?.toString() ?? '0') ?? 0;
-              final status = item['status']?.toString().toLowerCase();
-              return pct < 100 && status != 'selesai' && status != 'completed' && status != 'dibatalkan';
-            })
-            .toList();
+        List<Map<String, dynamic>> items =
+            rawList.map((e) => Map<String, dynamic>.from(e)).where((item) {
+          final pct =
+              int.tryParse(item['progress_percent']?.toString() ?? '0') ?? 0;
+          final status = item['status']?.toString().toLowerCase();
+          return pct < 100 &&
+              status != 'selesai' &&
+              status != 'completed' &&
+              status != 'dibatalkan';
+        }).toList();
 
         if (mounted) {
           setState(() {
@@ -362,7 +437,8 @@ class _HomePageState extends State<HomePage> {
         }
         if (mounted) {
           setState(() {
-            _pendingPjSurat = items.map((e) => Map<String, dynamic>.from(e)).toList();
+            _pendingPjSurat =
+                items.map((e) => Map<String, dynamic>.from(e)).toList();
           });
         }
       }
@@ -394,7 +470,8 @@ class _HomePageState extends State<HomePage> {
               u.pendingAnalyses > 0;
         }
         if (u.isPic) {
-          final isPastMonth = (u.tahun < now.year) || (u.tahun == now.year && u.bulan < now.month);
+          final isPastMonth = (u.tahun < now.year) ||
+              (u.tahun == now.year && u.bulan < now.month);
           return u.submissionStatus == 'revision' ||
               u.canRequest ||
               (isPastMonth && u.unfilledIndicators > 0) ||
@@ -440,7 +517,8 @@ class _HomePageState extends State<HomePage> {
           }).toList();
           if (mounted) {
             setState(() {
-              _pendingApprovalCuti = pending.map((e) => Map<String, dynamic>.from(e)).toList();
+              _pendingApprovalCuti =
+                  pending.map((e) => Map<String, dynamic>.from(e)).toList();
             });
           }
         }
@@ -454,7 +532,9 @@ class _HomePageState extends State<HomePage> {
     try {
       // 1. Cek apakah user memiliki hak akses menu Approval Lembur
       final hasLemburAccess = _menus.any((m) {
-        final name = (m['name'] ?? m['nama'] ?? m['menu'] ?? '').toString().toLowerCase();
+        final name = (m['name'] ?? m['nama'] ?? m['menu'] ?? '')
+            .toString()
+            .toLowerCase();
         final title = (m['title'] ?? m['judul'] ?? '').toString().toLowerCase();
         final url = (m['url'] ?? m['route'] ?? '').toString().toLowerCase();
         return name == 'menu_approval_lembur' ||
@@ -476,25 +556,31 @@ class _HomePageState extends State<HomePage> {
       final userDept = _bio['departemen']?.toString();
       final now = DateTime.now();
 
-      final String url = "/sdi/lembur/approval?limit=20&status=PENGAJUAN&month=${now.month}&year=${now.year}";
+      final String url =
+          "/sdi/lembur/approval?limit=20&status=PENGAJUAN&month=${now.month}&year=${now.year}";
 
       final res = await Api().getData(url);
       if (res.statusCode == 200) {
         final body = json.decode(res.body);
         final list = body['data']?['data'] ?? body['data'] ?? [];
         final bool isSdi = body['is_sdi'] == true;
-        final List<String> allowedDepts = (body['authorized_departments'] is List)
-            ? (body['authorized_departments'] as List)
-                .map((d) => d['dep_id']?.toString() ?? '')
-                .where((id) => id.isNotEmpty)
-                .toList()
-            : [];
-        final bool hasDm5Scope = userDept == 'DM5' || allowedDepts.contains('DM5');
+        final List<String> allowedDepts =
+            (body['authorized_departments'] is List)
+                ? (body['authorized_departments'] as List)
+                    .map((d) => d['dep_id']?.toString() ?? '')
+                    .where((id) => id.isNotEmpty)
+                    .toList()
+                : [];
+        final bool hasDm5Scope =
+            userDept == 'DM5' || allowedDepts.contains('DM5');
 
         if (list is List) {
           // 3. Filter ketat: sesuai authorized_departments / unit sendiri + pengecualian DM5 (Eni Rusmawati)
           final filtered = list.where((item) {
-            if (isSdi || userDept == null || userDept == '-' || userDept.isEmpty) return true;
+            if (isSdi ||
+                userDept == null ||
+                userDept == '-' ||
+                userDept.isEmpty) return true;
             final empDept = item['pegawai']?['departemen']?.toString();
             final empNik = item['pegawai']?['nik']?.toString();
             if (empNik == '2.401.0502') return hasDm5Scope;
@@ -504,7 +590,8 @@ class _HomePageState extends State<HomePage> {
 
           if (mounted) {
             setState(() {
-              _pendingApprovalLembur = filtered.map((e) => Map<String, dynamic>.from(e)).toList();
+              _pendingApprovalLembur =
+                  filtered.map((e) => Map<String, dynamic>.from(e)).toList();
             });
           }
         }
@@ -522,7 +609,8 @@ class _HomePageState extends State<HomePage> {
         final list = body['data'] ?? [];
         if (list is List && mounted) {
           setState(() {
-            _unclosedHelpdesk = list.map((e) => Map<String, dynamic>.from(e)).toList();
+            _unclosedHelpdesk =
+                list.map((e) => Map<String, dynamic>.from(e)).toList();
           });
         }
       }
@@ -565,173 +653,191 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _buildTopSection() {
-    return Container(
-      padding: EdgeInsets.only(
-        top: MediaQuery.of(context).padding.top + 15,
-        left: 20,
-        right: 20,
-        bottom: 60, // Deeper padding for deeper curve
+    return ClipRRect(
+      borderRadius: const BorderRadius.only(
+        bottomLeft: Radius.circular(40),
+        bottomRight: Radius.circular(40),
       ),
-      width: double.infinity,
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            primaryColor,
-            primaryColor.withBlue(210).withGreen(180), // Slightly deeper cyan
-          ],
+      child: Container(
+        width: double.infinity,
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              primaryColor,
+              primaryColor.withBlue(210).withGreen(180), // Slightly deeper cyan
+            ],
+          ),
         ),
-        borderRadius: const BorderRadius.only(
-          bottomLeft: Radius.circular(40),
-          bottomRight: Radius.circular(40),
-        ),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(0.2),
-                    borderRadius: BorderRadius.circular(20),
+        child: Stack(
+          children: [
+            const Positioned.fill(
+              child: IgnorePointer(
+                child: RepaintBoundary(
+                  child: _AnimatedHeaderBackdrop(),
+                ),
+              ),
+            ),
+            Padding(
+              padding: EdgeInsets.only(
+                top: MediaQuery.of(context).padding.top + 15,
+                left: 20,
+                right: 20,
+                bottom: 60, // Deeper padding for deeper curve
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withOpacity(0.2),
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.access_time_filled_rounded,
+                                color: Colors.white.withOpacity(0.9),
+                                size: 14,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                DateFormat("EEEE, d MMM yyyy • HH:mm", "id_ID")
+                                    .format(_now),
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 8), // Reduced from 12
+                        Text(
+                          _getGreeting(),
+                          style: TextStyle(
+                            color: Colors.white.withOpacity(0.85),
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        const SizedBox(height: 2), // Reduced from 4
+                        Text(
+                          _bio['nama']?.toString() ?? "Pegawai",
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: MediaQuery.of(context).size.width *
+                                0.045, // Slightly smaller
+                            fontWeight: FontWeight.bold,
+                          ),
+                          maxLines: 1, // Restrict to 1 line for space
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 2), // Reduced from 4
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withOpacity(0.15),
+                            borderRadius: BorderRadius.circular(15),
+                          ),
+                          child: Text(
+                            _bio['nik']?.toString() ?? "-",
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
+                  const SizedBox(width: 10),
+                  Stack(
+                    alignment: Alignment.bottomCenter,
+                    clipBehavior: Clip.none,
                     children: [
-                      Icon(
-                        Icons.access_time_filled_rounded,
-                        color: Colors.white.withOpacity(0.9),
-                        size: 14,
+                      Container(
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(color: Colors.white, width: 2.5),
+                        ),
+                        child: Container(
+                          width: 70,
+                          height: 70,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: Colors.white.withOpacity(0.2),
+                            image: _bio['photo'] != null
+                                ? DecorationImage(
+                                    image: CachedNetworkImageProvider(
+                                        photoUrl + _bio['photo'].toString()),
+                                    fit: BoxFit.cover,
+                                    alignment: Alignment.topCenter,
+                                  )
+                                : null,
+                          ),
+                          child: _bio['photo'] == null
+                              ? const Icon(Icons.person,
+                                  color: Colors.white, size: 35)
+                              : null,
+                        ),
                       ),
-                      const SizedBox(width: 6),
-                      Text(
-                        DateFormat("EEEE, d MMM yyyy • HH:mm", "id_ID")
-                            .format(_now),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
+                      Positioned(
+                        top: -2,
+                        right:
+                            -2, // Intersects the circular border at the top-right
+                        child: GestureDetector(
+                          onTap: () async {
+                            await Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                  builder: (_) => const MoodCheckinScreen()),
+                            );
+                            _getMoodStatus();
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.all(5),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              shape: BoxShape.circle,
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withOpacity(0.15),
+                                  blurRadius: 4,
+                                  offset: const Offset(0, 2),
+                                ),
+                              ],
+                            ),
+                            child: Text(
+                              _moodDone && _todayMood != null
+                                  ? _moodOptions.firstWhere(
+                                      (o) => o['value'] == _todayMood,
+                                      orElse: () => {'emoji': '😶'},
+                                    )['emoji']
+                                  : '😶', // Blank emoticon placeholder
+                              style: const TextStyle(fontSize: 15),
+                            ),
+                          ),
                         ),
                       ),
                     ],
                   ),
-                ),
-                const SizedBox(height: 8), // Reduced from 12
-                Text(
-                  _getGreeting(),
-                  style: TextStyle(
-                    color: Colors.white.withOpacity(0.85),
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-                const SizedBox(height: 2), // Reduced from 4
-                Text(
-                  _bio['nama']?.toString() ?? "Pegawai",
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: MediaQuery.of(context).size.width *
-                        0.045, // Slightly smaller
-                    fontWeight: FontWeight.bold,
-                  ),
-                  maxLines: 1, // Restrict to 1 line for space
-                  overflow: TextOverflow.ellipsis,
-                ),
-                const SizedBox(height: 2), // Reduced from 4
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(0.15),
-                    borderRadius: BorderRadius.circular(15),
-                  ),
-                  child: Text(
-                    _bio['nik']?.toString() ?? "-",
-                    style: const TextStyle(
-                      color: Colors.white70,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-          const SizedBox(width: 10),
-          Stack(
-            alignment: Alignment.bottomCenter,
-            clipBehavior: Clip.none,
-            children: [
-              Container(
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(color: Colors.white, width: 2.5),
-                ),
-                child: Container(
-                  width: 70,
-                  height: 70,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: Colors.white.withOpacity(0.2),
-                    image: _bio['photo'] != null
-                        ? DecorationImage(
-                            image: CachedNetworkImageProvider(
-                                photoUrl + _bio['photo'].toString()),
-                            fit: BoxFit.cover,
-                            alignment: Alignment.topCenter,
-                          )
-                        : null,
-                  ),
-                  child: _bio['photo'] == null
-                      ? const Icon(Icons.person, color: Colors.white, size: 35)
-                      : null,
-                ),
-              ),
-              Positioned(
-                top: -2,
-                right: -2, // Intersects the circular border at the top-right
-                child: GestureDetector(
-                  onTap: () async {
-                    await Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (_) => const MoodCheckinScreen()),
-                    );
-                    _getMoodStatus();
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.all(5),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      shape: BoxShape.circle,
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withOpacity(0.15),
-                          blurRadius: 4,
-                          offset: const Offset(0, 2),
-                        ),
-                      ],
-                    ),
-                    child: Text(
-                      _moodDone && _todayMood != null
-                          ? _moodOptions.firstWhere(
-                              (o) => o['value'] == _todayMood,
-                              orElse: () => {'emoji': '😶'},
-                            )['emoji']
-                          : '😶', // Blank emoticon placeholder
-                      style: const TextStyle(fontSize: 15),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -759,143 +865,147 @@ class _HomePageState extends State<HomePage> {
             mainAxisSize: MainAxisSize.min,
             children: [
               // ── Baris 1: Presensi (Horizontal) ──
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  // Sisi Kiri: Icon + Shift & Jam
-                  Expanded(
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
+              _hasDpjpAccess
+                  ? _buildDpjpAttendanceRow()
+                  : Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Container(
-                          padding: const EdgeInsets.all(6),
-                          decoration: BoxDecoration(
-                            color: primaryColor.withOpacity(0.08),
-                            shape: BoxShape.circle,
-                          ),
-                          child: Icon(Icons.calendar_today_rounded,
-                              color: primaryColor, size: 13),
-                        ),
-                        const SizedBox(width: 7),
-                        Flexible(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                        // Sisi Kiri: Icon + Shift & Jam
+                        Expanded(
+                          child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Text(
-                                _jadwal['shift']?.toString() ?? "Libur / Kosong",
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 13,
-                                    color: Colors.black87),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              if (_jadwal['shift'] != null)
-                                Container(
-                                  margin: const EdgeInsets.only(top: 2),
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 6, vertical: 1.5),
-                                  decoration: BoxDecoration(
-                                    color: bgColor,
-                                    borderRadius: BorderRadius.circular(6),
-                                  ),
-                                  child: Text(
-                                    "${(_jadwal['jam_masuk']?.toString() ?? '00:00').split(':').take(2).join(':')} - ${(_jadwal['jam_pulang']?.toString() ?? '00:00').split(':').take(2).join(':')}",
-                                    style: TextStyle(
-                                        color: primaryColor,
-                                        fontWeight: FontWeight.w600,
-                                        fontSize: 9.5),
-                                  ),
+                              Container(
+                                padding: const EdgeInsets.all(6),
+                                decoration: BoxDecoration(
+                                  color: primaryColor.withOpacity(0.08),
+                                  shape: BoxShape.circle,
                                 ),
+                                child: Icon(Icons.calendar_today_rounded,
+                                    color: primaryColor, size: 13),
+                              ),
+                              const SizedBox(width: 7),
+                              Flexible(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      _jadwal['shift']?.toString() ??
+                                          "Libur / Kosong",
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 13,
+                                          color: Colors.black87),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    if (_jadwal['shift'] != null)
+                                      Container(
+                                        margin: const EdgeInsets.only(top: 2),
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 6, vertical: 1.5),
+                                        decoration: BoxDecoration(
+                                          color: bgColor,
+                                          borderRadius:
+                                              BorderRadius.circular(6),
+                                        ),
+                                        child: Text(
+                                          "${(_jadwal['jam_masuk']?.toString() ?? '00:00').split(':').take(2).join(':')} - ${(_jadwal['jam_pulang']?.toString() ?? '00:00').split(':').take(2).join(':')}",
+                                          style: TextStyle(
+                                              color: primaryColor,
+                                              fontWeight: FontWeight.w600,
+                                              fontSize: 9.5),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
                             ],
                           ),
+                        ),
+
+                        // Sisi Kanan: Check In & Check Out
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            // Masuk
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(4),
+                                  decoration: BoxDecoration(
+                                    color: Colors.green.withOpacity(0.1),
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: const Icon(Icons.login_rounded,
+                                      size: 12, color: Colors.green),
+                                ),
+                                const SizedBox(width: 4),
+                                Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text("Masuk",
+                                        style: TextStyle(
+                                            fontSize: 9,
+                                            fontWeight: FontWeight.w500,
+                                            color: Colors.grey[500])),
+                                    Text(
+                                      _getTimeString(),
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 12.5,
+                                          color: Colors.black87),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                            Container(
+                              width: 1,
+                              height: 20,
+                              margin: const EdgeInsets.symmetric(horizontal: 8),
+                              color: Colors.grey[200],
+                            ),
+                            // Pulang
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(4),
+                                  decoration: BoxDecoration(
+                                    color: Colors.orange.withOpacity(0.1),
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: const Icon(Icons.logout_rounded,
+                                      size: 12, color: Colors.orange),
+                                ),
+                                const SizedBox(width: 4),
+                                Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text("Pulang",
+                                        style: TextStyle(
+                                            fontSize: 9,
+                                            fontWeight: FontWeight.w500,
+                                            color: Colors.grey[500])),
+                                    Text(
+                                      _rekapPresensi['jam_pulang'] ?? "--:--",
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 12.5,
+                                          color: Colors.black87),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ],
                         ),
                       ],
                     ),
-                  ),
-
-                  // Sisi Kanan: Check In & Check Out
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      // Masuk
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.all(4),
-                            decoration: BoxDecoration(
-                              color: Colors.green.withOpacity(0.1),
-                              shape: BoxShape.circle,
-                            ),
-                            child: const Icon(Icons.login_rounded,
-                                size: 12, color: Colors.green),
-                          ),
-                          const SizedBox(width: 4),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text("Masuk",
-                                  style: TextStyle(
-                                      fontSize: 9,
-                                      fontWeight: FontWeight.w500,
-                                      color: Colors.grey[500])),
-                              Text(
-                                _getTimeString(),
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 12.5,
-                                    color: Colors.black87),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                      Container(
-                        width: 1,
-                        height: 20,
-                        margin: const EdgeInsets.symmetric(horizontal: 8),
-                        color: Colors.grey[200],
-                      ),
-                      // Pulang
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.all(4),
-                            decoration: BoxDecoration(
-                              color: Colors.orange.withOpacity(0.1),
-                              shape: BoxShape.circle,
-                            ),
-                            child: const Icon(Icons.logout_rounded,
-                                size: 12, color: Colors.orange),
-                          ),
-                          const SizedBox(width: 4),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text("Pulang",
-                                  style: TextStyle(
-                                      fontSize: 9,
-                                      fontWeight: FontWeight.w500,
-                                      color: Colors.grey[500])),
-                              Text(
-                                _rekapPresensi['jam_pulang'] ?? "--:--",
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 12.5,
-                                    color: Colors.black87),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ],
-              ),
 
               // ── Pembatas Halus ──
               Padding(
@@ -911,6 +1021,282 @@ class _HomePageState extends State<HomePage> {
               const CardHealthWidget(embedded: true),
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDpjpAttendanceRow() {
+    final String nextAction =
+        _dpjpStatus['next_action']?.toString() ?? 'check_in';
+    final bool isActive = nextAction == 'check_out';
+    final bool isStale = _dpjpStatus['is_stale_session'] == true;
+    final Map<String, dynamic>? activeSession =
+        _dpjpStatus['active_session'] is Map
+            ? Map<String, dynamic>.from(_dpjpStatus['active_session'] as Map)
+            : null;
+    final List todaySessions = (_dpjpStatus['today_sessions'] as List?) ?? [];
+    final List todaySchedules = (_dpjpStatus['today_schedules'] as List?) ?? [];
+
+    // Judul sisi kiri
+    if (_dpjpStatus.isEmpty && !_dpjpFetchTriggered) {
+      _dpjpFetchTriggered = true;
+      Future.microtask(_getDpjpStatus);
+    }
+
+    final String suggestedShift =
+        _dpjpStatus['suggested_shift']?.toString() ?? '';
+    String leftTitle = suggestedShift.isNotEmpty
+        ? "Shift $suggestedShift"
+        : "Presensi Hari Ini";
+    if (isStale) {
+      leftTitle = "Sesi Belum Tutup";
+    } else if (isActive && activeSession != null) {
+      leftTitle = "Sesi ${activeSession['shift'] ?? 'Aktif'}";
+    } else if (todaySchedules.isNotEmpty) {
+      leftTitle = todaySchedules.length == 1
+          ? (todaySchedules.first['nm_poli']?.toString() ?? "Jadwal Poli")
+          : "${todaySchedules.length} Jadwal Poli";
+    }
+
+    // Pill subtitle sisi kiri
+    String leftPill = "Siap Check-In";
+    Color pillBg = primaryColor.withOpacity(0.1);
+    Color pillFg = primaryColor;
+
+    if (isStale) {
+      leftPill = "Perlu Check-Out";
+      pillBg = Colors.amber.shade50;
+      pillFg = Colors.amber.shade800;
+    } else if (isActive && activeSession != null) {
+      final int mins = (activeSession['elapsed_minutes'] as num?)?.toInt() ?? 0;
+      final int h = mins ~/ 60;
+      final int m = mins % 60;
+      leftPill = h > 0 ? "Berjalan ${h}j ${m}m" : "Berjalan ${m}m";
+      pillBg = Colors.teal.shade50;
+      pillFg = Colors.teal.shade700;
+    } else if (todaySchedules.isNotEmpty) {
+      final first = todaySchedules.first;
+      final String mulai = (first['jam_mulai']?.toString() ?? '');
+      final String selesai = (first['jam_selesai']?.toString() ?? '');
+      final String mShort = mulai.length >= 5 ? mulai.substring(0, 5) : mulai;
+      final String sShort =
+          selesai.length >= 5 ? selesai.substring(0, 5) : selesai;
+      leftPill = todaySchedules.length == 1
+          ? "$mShort - $sShort"
+          : "$mShort · ${todaySessions.length} sesi";
+      pillBg = bgColor;
+      pillFg = primaryColor;
+    } else if (todaySessions.isNotEmpty) {
+      leftPill = "${todaySessions.length} Sesi Selesai";
+      pillBg = Colors.green.shade50;
+      pillFg = Colors.green.shade700;
+    }
+
+    // Jam Masuk & Pulang sisi kanan
+    String jamMasuk = "--:--";
+    String jamPulang = "--:--";
+    if (isActive && activeSession != null) {
+      jamMasuk = activeSession['jam_masuk']?.toString() ?? "--:--";
+      jamPulang = "--:--";
+    } else if (todaySessions.isNotEmpty) {
+      jamMasuk = todaySessions.first['jam_masuk']?.toString() ?? "--:--";
+      jamPulang = todaySessions.last['jam_pulang']?.toString() ?? "--:--";
+    }
+
+    final Color iconBg = isStale
+        ? Colors.amber.withOpacity(0.14)
+        : (isActive
+            ? Colors.teal.withOpacity(0.12)
+            : primaryColor.withOpacity(0.08));
+    final Color iconFg = isStale
+        ? Colors.amber.shade800
+        : (isActive ? Colors.teal.shade700 : primaryColor);
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: () {
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => const PresensiDokterDpjpScreen(),
+          ),
+        ).then((_) => _getDpjpStatus());
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            // Sisi Kiri: Icon + Judul DPJP & Pill Status/Jadwal
+            Expanded(
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: iconBg,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      isActive
+                          ? Icons.timelapse_rounded
+                          : Icons.medical_services_rounded,
+                      color: iconFg,
+                      size: 13,
+                    ),
+                  ),
+                  const SizedBox(width: 7),
+                  Flexible(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          leftTitle,
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13,
+                            color: isStale
+                                ? Colors.amber.shade900
+                                : Colors.black87,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 2),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 6, vertical: 1.5),
+                                decoration: BoxDecoration(
+                                  color: pillBg,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  leftPill,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: pillFg,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 9.5,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            if (todaySessions.length > 1) ...[
+                              const SizedBox(width: 4),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 5, vertical: 1.5),
+                                decoration: BoxDecoration(
+                                  color: Colors.teal.shade50,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  "${todaySessions.length}x",
+                                  style: TextStyle(
+                                    color: Colors.teal.shade700,
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 9,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+            // Sisi Kanan: Masuk & Pulang + Chevron
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        color: Colors.green.withOpacity(0.1),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(Icons.login_rounded,
+                          size: 12, color: Colors.green),
+                    ),
+                    const SizedBox(width: 4),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text("Masuk",
+                            style: TextStyle(
+                                fontSize: 9,
+                                fontWeight: FontWeight.w500,
+                                color: Colors.grey[500])),
+                        Text(
+                          jamMasuk,
+                          style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12.5,
+                              color: Colors.black87),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                Container(
+                  width: 1,
+                  height: 20,
+                  margin: const EdgeInsets.symmetric(horizontal: 7),
+                  color: Colors.grey[200],
+                ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        color: Colors.orange.withOpacity(0.1),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(Icons.logout_rounded,
+                          size: 12, color: Colors.orange),
+                    ),
+                    const SizedBox(width: 4),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text("Pulang",
+                            style: TextStyle(
+                                fontSize: 9,
+                                fontWeight: FontWeight.w500,
+                                color: Colors.grey[500])),
+                        Text(
+                          jamPulang,
+                          style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12.5,
+                              color: Colors.black87),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                const SizedBox(width: 2),
+                Icon(Icons.chevron_right_rounded,
+                    size: 16, color: Colors.grey[400]),
+              ],
+            ),
+          ],
         ),
       ),
     );
@@ -950,23 +1336,6 @@ class _HomePageState extends State<HomePage> {
     for (var m in _menus) {
       if (m is Map) list.add(Map<String, dynamic>.from(m));
     }
-
-    // Pastikan game RSIA Baby Care selalu tersedia di menu Mini Games
-    final hasBabyGame = list.any((m) {
-      final r = (m['route'] ?? '').toString().toLowerCase();
-      final n = (m['nama_menu'] ?? '').toString().toLowerCase();
-      return r.contains('baby_bath') || n.contains('baby spa') || n.contains('mandi bayi');
-    });
-
-    if (!hasBabyGame) {
-      list.add({
-        'nama_menu': 'Mandi Bayi',
-        'route': 'baby_bath',
-        'icon': 'child_care',
-        'disabled': false,
-      });
-    }
-
     return list;
   }
 
@@ -975,25 +1344,51 @@ class _HomePageState extends State<HomePage> {
     if (stored != null && stored is List && stored.isNotEmpty) {
       _favoriteKeys = List<String>.from(stored.map((e) => e.toString()));
     } else {
-      // Default: 4 daily routine keywords if available
+      // Default: 4 daily routine keywords, auto-filled with other owned menus if < 4
       final defaultKeywords = ['presensi', 'jadwal', 'cuti', 'lembur'];
+      final secondaryKeywords = [
+        'jaspel',
+        'kebugaran',
+        'undangan',
+        'dashboard',
+        'helpdesk',
+        'berkas',
+        'ebook',
+        'e-book',
+        'dokumen',
+      ];
       List<String> defaults = [];
       final allAvailable = _getAllMenusWithFallback();
-      for (var kw in defaultKeywords) {
-        for (var raw in allAvailable) {
-          String name = (raw['nama_menu'] ?? '').toString().toLowerCase();
-          String route = (raw['route'] ?? '').toString().toLowerCase();
-          if (name.contains(kw) || route.contains(kw)) {
-            String key = _getMenuIdentifier(raw);
-            if (!defaults.contains(key)) {
-              defaults.add(key);
-              break;
+
+      void pickByKeywords(List<String> keywords) {
+        for (var kw in keywords) {
+          if (defaults.length >= 4) break;
+          for (var raw in allAvailable) {
+            String name = (raw['nama_menu'] ?? '').toString().toLowerCase();
+            String route = (raw['route'] ?? '').toString().toLowerCase();
+            if (name.contains(kw) || route.contains(kw)) {
+              String key = _getMenuIdentifier(raw);
+              if (!defaults.contains(key)) {
+                defaults.add(key);
+                break;
+              }
             }
           }
         }
       }
-      if (defaults.isEmpty && allAvailable.isNotEmpty) {
-        defaults = allAvailable.take(4).map((m) => _getMenuIdentifier(m)).toList();
+
+      pickByKeywords(defaultKeywords);
+      if (defaults.length < 4) {
+        pickByKeywords(secondaryKeywords);
+      }
+      if (defaults.length < 4) {
+        for (var raw in allAvailable) {
+          if (defaults.length >= 4) break;
+          String key = _getMenuIdentifier(raw);
+          if (!defaults.contains(key)) {
+            defaults.add(key);
+          }
+        }
       }
       _favoriteKeys = defaults;
     }
@@ -1019,31 +1414,87 @@ class _HomePageState extends State<HomePage> {
         title: "Kepegawaian & Rutinitas",
         icon: Icons.badge_rounded,
         themeColor: const Color(0xFF0284C7),
-        keywords: ['presensi', 'jadwal', 'cuti', 'lembur', 'tukar', 'kebugaran', 'wellness', 'shift', 'jaspel'],
+        keywords: [
+          'presensi',
+          'jadwal',
+          'cuti',
+          'lembur',
+          'tukar',
+          'kebugaran',
+          'wellness',
+          'shift',
+          'jaspel'
+        ],
       ),
       _MenuCategory(
         title: "Dokumen & Berkas",
         icon: Icons.folder_shared_rounded,
         themeColor: const Color(0xFFEA580C),
-        keywords: ['berkas', 'dokumen', 'surat', 'undangan', 'e-book', 'ebook', 'jurnal', 'file'],
+        keywords: [
+          'berkas',
+          'dokumen',
+          'surat',
+          'undangan',
+          'e-book',
+          'ebook',
+          'jurnal',
+          'file'
+        ],
       ),
       _MenuCategory(
         title: "Mutu & Pengembangan",
         icon: Icons.verified_user_rounded,
         themeColor: const Color(0xFF7C3AED),
-        keywords: ['ikp', 'akreditasi', 'sertifikasi', 'e-learning', 'pelatihan', 'diklat', 'mutu'],
+        keywords: [
+          'ikp',
+          'akreditasi',
+          'sertifikasi',
+          'e-learning',
+          'pelatihan',
+          'diklat',
+          'mutu'
+        ],
       ),
       _MenuCategory(
         title: "Layanan & Fasilitas",
         icon: Icons.local_hospital_rounded,
         themeColor: const Color(0xFF0D9488),
-        keywords: ['dashboard', 'kamar', 'helpdesk', 'pasien', 'bed', 'penyakit', 'inventaris', 'perbaikan', 'service', 'kantin', 'makan'],
+        keywords: [
+          'dashboard',
+          'kamar',
+          'helpdesk',
+          'pasien',
+          'bed',
+          'penyakit',
+          'inventaris',
+          'perbaikan',
+          'service',
+          'kantin',
+          'makan'
+        ],
       ),
       _MenuCategory(
         title: "Ruang Rehat & Mini Games",
         icon: Icons.sports_esports_rounded,
         themeColor: const Color(0xFF00A896),
-        keywords: ['emergency_rush', 'ambulans', 'tts', 'game', 'arcade', 'rehat', 'hiburan', 'gesit', 'virus_buster', 'super_doctor', 'dokter', 'virus', 'baby_bath', 'mandi_bayi', 'baby_spa', 'bayi'],
+        keywords: [
+          'emergency_rush',
+          'ambulans',
+          'tts',
+          'game',
+          'arcade',
+          'rehat',
+          'hiburan',
+          'gesit',
+          'virus_buster',
+          'super_doctor',
+          'dokter',
+          'virus',
+          'baby_bath',
+          'mandi_bayi',
+          'baby_spa',
+          'bayi'
+        ],
       ),
     ];
 
@@ -1058,13 +1509,17 @@ class _HomePageState extends State<HomePage> {
       final name = (item['nama_menu'] ?? '').toString().toLowerCase();
       final route = (item['route'] ?? '').toString().toLowerCase();
 
-      if (miniGames.keywords.any((kw) => name.contains(kw) || route.contains(kw))) {
+      if (miniGames.keywords
+          .any((kw) => name.contains(kw) || route.contains(kw))) {
         miniGames.items.add(item);
-      } else if (kepegawaian.keywords.any((kw) => name.contains(kw) || route.contains(kw))) {
+      } else if (kepegawaian.keywords
+          .any((kw) => name.contains(kw) || route.contains(kw))) {
         kepegawaian.items.add(item);
-      } else if (dokumen.keywords.any((kw) => name.contains(kw) || route.contains(kw))) {
+      } else if (dokumen.keywords
+          .any((kw) => name.contains(kw) || route.contains(kw))) {
         dokumen.items.add(item);
-      } else if (mutu.keywords.any((kw) => name.contains(kw) || route.contains(kw))) {
+      } else if (mutu.keywords
+          .any((kw) => name.contains(kw) || route.contains(kw))) {
         mutu.items.add(item);
       } else {
         layanan.items.add(item);
@@ -1076,7 +1531,8 @@ class _HomePageState extends State<HomePage> {
 
   void _onMenuTap(Map item, Color themeColor) {
     bool isDisabled = item['disabled'] == true;
-    bool hasChildren = item['children'] != null && (item['children'] as List).isNotEmpty;
+    bool hasChildren =
+        item['children'] != null && (item['children'] as List).isNotEmpty;
 
     if (isDisabled) {
       Msg.warning(context, featureNotAvailableMsg);
@@ -1098,7 +1554,8 @@ class _HomePageState extends State<HomePage> {
 
   Widget _buildMenuItem(Map item, Color themeColor) {
     bool isDisabled = item['disabled'] == true;
-    bool hasChildren = item['children'] != null && (item['children'] as List).isNotEmpty;
+    bool hasChildren =
+        item['children'] != null && (item['children'] as List).isNotEmpty;
 
     return Material(
       color: Colors.transparent,
@@ -1173,7 +1630,8 @@ class _HomePageState extends State<HomePage> {
                 style: TextStyle(
                   fontSize: 10.5,
                   fontWeight: FontWeight.w600,
-                  color: isDisabled ? Colors.grey[400] : const Color(0xFF1E293B),
+                  color:
+                      isDisabled ? Colors.grey[400] : const Color(0xFF1E293B),
                   height: 1.15,
                   letterSpacing: -0.2,
                 ),
@@ -1208,7 +1666,8 @@ class _HomePageState extends State<HomePage> {
   Widget _buildPendingPjApprovalCard() {
     final count = _pendingPjSurat.length;
     final firstItem = _pendingPjSurat.first;
-    final perihal = firstItem['perihal']?.toString() ?? 'Pengajuan Surat Internal';
+    final perihal =
+        firstItem['perihal']?.toString() ?? 'Pengajuan Surat Internal';
     final tglRaw = firstItem['tgl_terbit']?.toString() ?? '';
     String tglFormatted = '';
     if (tglRaw.isNotEmpty) {
@@ -1293,7 +1752,8 @@ class _HomePageState extends State<HomePage> {
                       ),
                     ),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 9, vertical: 4),
                       decoration: BoxDecoration(
                         color: const Color(0xFFF59E0B),
                         borderRadius: BorderRadius.circular(20),
@@ -1322,7 +1782,8 @@ class _HomePageState extends State<HomePage> {
                 ),
                 const SizedBox(height: 10),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   decoration: BoxDecoration(
                     color: Colors.white.withOpacity(0.9),
                     borderRadius: BorderRadius.circular(10),
@@ -1483,7 +1944,8 @@ class _HomePageState extends State<HomePage> {
     switch (_selectedMadingKey) {
       case 'undangan':
         if (_upcomingUndangan.isEmpty) {
-          return _buildEmptyMadingDetail("Tidak ada agenda atau undangan baru.", Icons.mail_outline_rounded);
+          return _buildEmptyMadingDetail("Tidak ada agenda atau undangan baru.",
+              Icons.mail_outline_rounded);
         }
         return CardUndanganTicket(
           key: const ValueKey('mading_undangan'),
@@ -1491,7 +1953,8 @@ class _HomePageState extends State<HomePage> {
         );
       case 'rtl':
         if (_assignedTindakLanjut.isEmpty) {
-          return _buildEmptyMadingDetail("Tidak ada tindak lanjut rapat aktif.", Icons.assignment_turned_in_outlined);
+          return _buildEmptyMadingDetail("Tidak ada tindak lanjut rapat aktif.",
+              Icons.assignment_turned_in_outlined);
         }
         return CardTindakLanjutTicket(
           key: const ValueKey('mading_rtl'),
@@ -1500,7 +1963,9 @@ class _HomePageState extends State<HomePage> {
         );
       case 'mutu':
         if (_pendingMutuUnits.isEmpty) {
-          return _buildEmptyMadingDetail("Semua indikator mutu telah divalidasi.", Icons.analytics_outlined);
+          return _buildEmptyMadingDetail(
+              "Semua indikator mutu telah divalidasi.",
+              Icons.analytics_outlined);
         }
         return CardMutuTicket(
           key: const ValueKey('mading_mutu'),
@@ -1509,7 +1974,9 @@ class _HomePageState extends State<HomePage> {
         );
       case 'surat':
         if (_pendingPjSurat.isEmpty) {
-          return _buildEmptyMadingDetail("Tidak ada surat menunggu persetujuan PJ.", Icons.approval_rounded);
+          return _buildEmptyMadingDetail(
+              "Tidak ada surat menunggu persetujuan PJ.",
+              Icons.approval_rounded);
         }
         return KeyedSubtree(
           key: const ValueKey('mading_surat'),
@@ -1517,7 +1984,9 @@ class _HomePageState extends State<HomePage> {
         );
       case 'cuti':
         if (_pendingApprovalCuti.isEmpty) {
-          return _buildEmptyMadingDetail("Tidak ada pengajuan cuti yang menunggu persetujuan.", Icons.beach_access_rounded);
+          return _buildEmptyMadingDetail(
+              "Tidak ada pengajuan cuti yang menunggu persetujuan.",
+              Icons.beach_access_rounded);
         }
         return KeyedSubtree(
           key: const ValueKey('mading_cuti'),
@@ -1525,7 +1994,9 @@ class _HomePageState extends State<HomePage> {
         );
       case 'lembur':
         if (_pendingApprovalLembur.isEmpty) {
-          return _buildEmptyMadingDetail("Tidak ada pengajuan lembur yang menunggu persetujuan.", Icons.more_time_rounded);
+          return _buildEmptyMadingDetail(
+              "Tidak ada pengajuan lembur yang menunggu persetujuan.",
+              Icons.more_time_rounded);
         }
         return KeyedSubtree(
           key: const ValueKey('mading_lembur'),
@@ -1533,7 +2004,9 @@ class _HomePageState extends State<HomePage> {
         );
       case 'helpdesk':
         if (_unclosedHelpdesk.isEmpty) {
-          return _buildEmptyMadingDetail("Tidak ada tiket helpdesk yang menunggu penanganan.", Icons.support_agent_rounded);
+          return _buildEmptyMadingDetail(
+              "Tidak ada tiket helpdesk yang menunggu penanganan.",
+              Icons.support_agent_rounded);
         }
         return CardHelpdeskTicket(
           key: const ValueKey('mading_helpdesk'),
@@ -1549,7 +2022,9 @@ class _HomePageState extends State<HomePage> {
     final count = _pendingApprovalCuti.length;
     final firstItem = _pendingApprovalCuti.first;
     final nama = firstItem['nama']?.toString() ?? 'Staf';
-    final jenis = firstItem['urgensi']?.toString() ?? firstItem['jenis']?.toString() ?? 'Cuti';
+    final jenis = firstItem['urgensi']?.toString() ??
+        firstItem['jenis']?.toString() ??
+        'Cuti';
     final tglMulai = firstItem['tanggal_mulai']?.toString() ?? '';
 
     return Padding(
@@ -1588,7 +2063,8 @@ class _HomePageState extends State<HomePage> {
                       color: const Color(0xFFF3E8FF),
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    child: const Icon(Icons.beach_access_rounded, color: Color(0xFF8B5CF6), size: 22),
+                    child: const Icon(Icons.beach_access_rounded,
+                        color: Color(0xFF8B5CF6), size: 22),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -1600,30 +2076,40 @@ class _HomePageState extends State<HomePage> {
                           children: [
                             Flexible(
                               child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 5, vertical: 2),
                                 decoration: BoxDecoration(
-                                  color: const Color(0xFF8B5CF6).withValues(alpha: 0.12),
+                                  color: const Color(0xFF8B5CF6)
+                                      .withValues(alpha: 0.12),
                                   borderRadius: BorderRadius.circular(4),
                                 ),
                                 child: const Text(
                                   "PERSETUJUAN CUTI",
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(fontSize: 8.5, fontWeight: FontWeight.w800, color: Color(0xFF8B5CF6)),
+                                  style: TextStyle(
+                                      fontSize: 8.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: Color(0xFF8B5CF6)),
                                 ),
                               ),
                             ),
                             if (count > 1) ...[
                               const SizedBox(width: 4),
                               Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 4, vertical: 1.5),
                                 decoration: BoxDecoration(
-                                  color: const Color(0xFF8B5CF6).withValues(alpha: 0.1),
+                                  color: const Color(0xFF8B5CF6)
+                                      .withValues(alpha: 0.1),
                                   borderRadius: BorderRadius.circular(4),
                                 ),
                                 child: Text(
                                   "+$count",
-                                  style: const TextStyle(fontSize: 8.5, color: Color(0xFF8B5CF6), fontWeight: FontWeight.w700),
+                                  style: const TextStyle(
+                                      fontSize: 8.5,
+                                      color: Color(0xFF8B5CF6),
+                                      fontWeight: FontWeight.w700),
                                 ),
                               ),
                             ],
@@ -1634,20 +2120,25 @@ class _HomePageState extends State<HomePage> {
                           nama,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: Color(0xFF1E293B)),
+                          style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFF1E293B)),
                         ),
                         Text(
                           "Pengajuan $jenis ${tglMulai.isNotEmpty ? '• $tglMulai' : ''}",
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 10.5, color: Colors.grey.shade600),
+                          style: TextStyle(
+                              fontSize: 10.5, color: Colors.grey.shade600),
                         ),
                       ],
                     ),
                   ),
                   const SizedBox(width: 8),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     decoration: BoxDecoration(
                       color: const Color(0xFFF1F5F9),
                       borderRadius: BorderRadius.circular(8),
@@ -1655,9 +2146,14 @@ class _HomePageState extends State<HomePage> {
                     child: const Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text("Tinjau", style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: Color(0xFF8B5CF6))),
+                        Text("Tinjau",
+                            style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF8B5CF6))),
                         SizedBox(width: 2),
-                        Icon(Icons.arrow_forward_rounded, size: 10, color: Color(0xFF8B5CF6)),
+                        Icon(Icons.arrow_forward_rounded,
+                            size: 10, color: Color(0xFF8B5CF6)),
                       ],
                     ),
                   ),
@@ -1673,7 +2169,9 @@ class _HomePageState extends State<HomePage> {
   Widget _buildPendingLemburCard() {
     final count = _pendingApprovalLembur.length;
     final firstItem = _pendingApprovalLembur.first;
-    final nama = firstItem['pegawai']?['nama']?.toString() ?? firstItem['nama']?.toString() ?? 'Staf';
+    final nama = firstItem['pegawai']?['nama']?.toString() ??
+        firstItem['nama']?.toString() ??
+        'Staf';
     final tanggal = firstItem['tanggal']?.toString() ?? '';
 
     return Padding(
@@ -1712,7 +2210,8 @@ class _HomePageState extends State<HomePage> {
                       color: const Color(0xFFFFF7ED),
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    child: const Icon(Icons.more_time_rounded, color: Color(0xFFEA580C), size: 22),
+                    child: const Icon(Icons.more_time_rounded,
+                        color: Color(0xFFEA580C), size: 22),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -1724,30 +2223,40 @@ class _HomePageState extends State<HomePage> {
                           children: [
                             Flexible(
                               child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 5, vertical: 2),
                                 decoration: BoxDecoration(
-                                  color: const Color(0xFFEA580C).withValues(alpha: 0.12),
+                                  color: const Color(0xFFEA580C)
+                                      .withValues(alpha: 0.12),
                                   borderRadius: BorderRadius.circular(4),
                                 ),
                                 child: const Text(
                                   "PERSETUJUAN LEMBUR",
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(fontSize: 8.5, fontWeight: FontWeight.w800, color: Color(0xFFEA580C)),
+                                  style: TextStyle(
+                                      fontSize: 8.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: Color(0xFFEA580C)),
                                 ),
                               ),
                             ),
                             if (count > 1) ...[
                               const SizedBox(width: 4),
                               Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 4, vertical: 1.5),
                                 decoration: BoxDecoration(
-                                  color: const Color(0xFFEA580C).withValues(alpha: 0.1),
+                                  color: const Color(0xFFEA580C)
+                                      .withValues(alpha: 0.1),
                                   borderRadius: BorderRadius.circular(4),
                                 ),
                                 child: Text(
                                   "+$count",
-                                  style: const TextStyle(fontSize: 8.5, color: Color(0xFFEA580C), fontWeight: FontWeight.w700),
+                                  style: const TextStyle(
+                                      fontSize: 8.5,
+                                      color: Color(0xFFEA580C),
+                                      fontWeight: FontWeight.w700),
                                 ),
                               ),
                             ],
@@ -1758,20 +2267,25 @@ class _HomePageState extends State<HomePage> {
                           nama,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: Color(0xFF1E293B)),
+                          style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFF1E293B)),
                         ),
                         Text(
                           "Pengajuan lembur ${tanggal.isNotEmpty ? '• $tanggal' : ''}",
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 10.5, color: Colors.grey.shade600),
+                          style: TextStyle(
+                              fontSize: 10.5, color: Colors.grey.shade600),
                         ),
                       ],
                     ),
                   ),
                   const SizedBox(width: 8),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     decoration: BoxDecoration(
                       color: const Color(0xFFF1F5F9),
                       borderRadius: BorderRadius.circular(8),
@@ -1779,9 +2293,14 @@ class _HomePageState extends State<HomePage> {
                     child: const Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text("Tinjau", style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: Color(0xFFEA580C))),
+                        Text("Tinjau",
+                            style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFFEA580C))),
                         SizedBox(width: 2),
-                        Icon(Icons.arrow_forward_rounded, size: 10, color: Color(0xFFEA580C)),
+                        Icon(Icons.arrow_forward_rounded,
+                            size: 10, color: Color(0xFFEA580C)),
                       ],
                     ),
                   ),
@@ -1812,7 +2331,10 @@ class _HomePageState extends State<HomePage> {
             Expanded(
               child: Text(
                 message,
-                style: TextStyle(fontSize: 11.5, color: Colors.grey.shade600, fontWeight: FontWeight.w600),
+                style: TextStyle(
+                    fontSize: 11.5,
+                    color: Colors.grey.shade600,
+                    fontWeight: FontWeight.w600),
               ),
             ),
           ],
@@ -1889,7 +2411,8 @@ class _HomePageState extends State<HomePage> {
                     onTap: _showEditFavoritesSheet,
                     borderRadius: BorderRadius.circular(20),
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 5),
                       decoration: BoxDecoration(
                         color: primaryColor.withOpacity(0.08),
                         borderRadius: BorderRadius.circular(20),
@@ -1927,7 +2450,8 @@ class _HomePageState extends State<HomePage> {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 18),
               child: Container(
-                padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 12),
+                padding:
+                    const EdgeInsets.symmetric(vertical: 14, horizontal: 12),
                 decoration: BoxDecoration(
                   color: Colors.grey[50],
                   borderRadius: BorderRadius.circular(12),
@@ -1935,7 +2459,8 @@ class _HomePageState extends State<HomePage> {
                 ),
                 child: Row(
                   children: [
-                    Icon(Icons.info_outline_rounded, size: 18, color: Colors.grey[400]),
+                    Icon(Icons.info_outline_rounded,
+                        size: 18, color: Colors.grey[400]),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
@@ -2004,7 +2529,8 @@ class _HomePageState extends State<HomePage> {
                   ),
                 ),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
                     color: Colors.grey[100],
                     borderRadius: BorderRadius.circular(12),
@@ -2091,7 +2617,8 @@ class _HomePageState extends State<HomePage> {
                           ),
                         ),
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 5),
                           decoration: BoxDecoration(
                             color: tempSelected.length >= 8
                                 ? const Color(0xFFEA580C).withOpacity(0.12)
@@ -2129,7 +2656,8 @@ class _HomePageState extends State<HomePage> {
                               padding: const EdgeInsets.fromLTRB(4, 12, 4, 8),
                               child: Row(
                                 children: [
-                                  Icon(cat.icon, size: 15, color: cat.themeColor),
+                                  Icon(cat.icon,
+                                      size: 15, color: cat.themeColor),
                                   const SizedBox(width: 6),
                                   Text(
                                     cat.title,
@@ -2165,7 +2693,8 @@ class _HomePageState extends State<HomePage> {
                                 ),
                                 child: ListTile(
                                   dense: true,
-                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+                                  contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 12, vertical: 2),
                                   leading: Container(
                                     width: 38,
                                     height: 38,
@@ -2180,7 +2709,9 @@ class _HomePageState extends State<HomePage> {
                                         item['icon']?.toString() ?? "",
                                         routeKey: item['route']?.toString(),
                                         size: 20,
-                                        color: isDisabled ? Colors.grey[400] : itemColor,
+                                        color: isDisabled
+                                            ? Colors.grey[400]
+                                            : itemColor,
                                       ),
                                     ),
                                   ),
@@ -2188,14 +2719,19 @@ class _HomePageState extends State<HomePage> {
                                     item['nama_menu']?.toString() ?? "-",
                                     style: TextStyle(
                                       fontSize: 13,
-                                      fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                                      fontWeight: isSelected
+                                          ? FontWeight.bold
+                                          : FontWeight.w500,
                                       color: const Color(0xFF1E293B),
                                     ),
                                   ),
-                                  subtitle: item['children'] != null && (item['children'] as List).isNotEmpty
+                                  subtitle: item['children'] != null &&
+                                          (item['children'] as List).isNotEmpty
                                       ? Text(
                                           "${(item['children'] as List).length} Submenu",
-                                          style: TextStyle(fontSize: 10, color: Colors.grey[500]),
+                                          style: TextStyle(
+                                              fontSize: 10,
+                                              color: Colors.grey[500]),
                                         )
                                       : null,
                                   trailing: AnimatedContainer(
@@ -2204,14 +2740,19 @@ class _HomePageState extends State<HomePage> {
                                     height: 24,
                                     decoration: BoxDecoration(
                                       shape: BoxShape.circle,
-                                      color: isSelected ? primaryColor : Colors.transparent,
+                                      color: isSelected
+                                          ? primaryColor
+                                          : Colors.transparent,
                                       border: Border.all(
-                                        color: isSelected ? primaryColor : Colors.grey[300]!,
+                                        color: isSelected
+                                            ? primaryColor
+                                            : Colors.grey[300]!,
                                         width: 1.5,
                                       ),
                                     ),
                                     child: isSelected
-                                        ? const Icon(Icons.check, size: 15, color: Colors.white)
+                                        ? const Icon(Icons.check,
+                                            size: 15, color: Colors.white)
                                         : null,
                                   ),
                                   onTap: () {
@@ -2222,7 +2763,8 @@ class _HomePageState extends State<HomePage> {
                                         if (tempSelected.length < 8) {
                                           tempSelected.add(key);
                                         } else {
-                                          Msg.warning(context, "Maksimal 8 menu favorit");
+                                          Msg.warning(context,
+                                              "Maksimal 8 menu favorit");
                                         }
                                       }
                                     });
@@ -2271,7 +2813,8 @@ class _HomePageState extends State<HomePage> {
                             _favoriteKeys = List<String>.from(tempSelected);
                           });
                           Navigator.pop(sheetContext);
-                          Msg.success(context, "Menu favorit berhasil disimpan");
+                          Msg.success(
+                              context, "Menu favorit berhasil disimpan");
                         },
                         child: const Text(
                           "Simpan Favorit",
@@ -2310,25 +2853,35 @@ class _HomePageState extends State<HomePage> {
           _buildTopSection(),
           _buildAttendanceStatus(),
           Expanded(
-            child: Transform.translate(
-              offset: const Offset(0, -20),
-              child: RefreshIndicator(
-                onRefresh: _initialize,
-                color: primaryColor,
-                child: SingleChildScrollView(
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  padding: const EdgeInsets.only(bottom: 90),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _buildMadingBoardSection(),
-                      const SizedBox(height: 14),
-                      _buildFavoritesCard(),
-                      ...categorized.map((cat) => _buildCategoryCard(cat)),
-                    ],
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Positioned(
+                  top: -20,
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: RefreshIndicator(
+                    onRefresh: _initialize,
+                    color: primaryColor,
+                    child: SingleChildScrollView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      padding: EdgeInsets.only(
+                        bottom: MediaQuery.of(context).padding.bottom + 64,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _buildMadingBoardSection(),
+                          const SizedBox(height: 14),
+                          _buildFavoritesCard(),
+                          ...categorized.map((cat) => _buildCategoryCard(cat)),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
-              ),
+              ],
             ),
           ),
         ],
@@ -2467,5 +3020,135 @@ class _HomePageState extends State<HomePage> {
         );
       },
     );
+  }
+}
+
+class _AnimatedHeaderBackdrop extends StatefulWidget {
+  const _AnimatedHeaderBackdrop();
+
+  @override
+  State<_AnimatedHeaderBackdrop> createState() =>
+      _AnimatedHeaderBackdropState();
+}
+
+class _AnimatedHeaderBackdropState extends State<_AnimatedHeaderBackdrop>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  late final List<_HeaderParticle> _particles;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 18),
+    )..repeat();
+
+    final rng = math.Random(42);
+    _particles = List.generate(15, (i) {
+      return _HeaderParticle(
+        baseX: rng.nextDouble(),
+        startY: rng.nextDouble(),
+        radius: 6.0 + rng.nextDouble() * 18.0,
+        speed: 1 + rng.nextInt(2), // integer cycles per 18s for seamless loop
+        swayAmp: 8.0 + rng.nextDouble() * 16.0,
+        swayCycles: 1 + rng.nextInt(3),
+        phase: rng.nextDouble() * math.pi * 2,
+        opacity: 0.06 + rng.nextDouble() * 0.12,
+      );
+    });
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        return CustomPaint(
+          painter: _HeaderParticlePainter(
+            progress: _controller.value,
+            particles: _particles,
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _HeaderParticle {
+  final double baseX;
+  final double startY;
+  final double radius;
+  final int speed;
+  final double swayAmp;
+  final int swayCycles;
+  final double phase;
+  final double opacity;
+
+  const _HeaderParticle({
+    required this.baseX,
+    required this.startY,
+    required this.radius,
+    required this.speed,
+    required this.swayAmp,
+    required this.swayCycles,
+    required this.phase,
+    required this.opacity,
+  });
+}
+
+class _HeaderParticlePainter extends CustomPainter {
+  final double progress;
+  final List<_HeaderParticle> particles;
+
+  const _HeaderParticlePainter({
+    required this.progress,
+    required this.particles,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+
+    for (final p in particles) {
+      // Seamless vertical loop (bottom -> top)
+      final double yNorm = (p.startY - progress * p.speed) % 1.0;
+      final double yPos = yNorm * (size.height + 40) - 20;
+      final double sway =
+          math.sin(progress * p.swayCycles * math.pi * 2 + p.phase) * p.swayAmp;
+      final double xPos = p.baseX * size.width + sway;
+
+      // Soft fade near top & bottom edges
+      double edgeFade = 1.0;
+      if (yNorm < 0.12) {
+        edgeFade = yNorm / 0.12;
+      } else if (yNorm > 0.88) {
+        edgeFade = (1.0 - yNorm) / 0.12;
+      }
+      final double alpha = (p.opacity * edgeFade).clamp(0.0, 1.0);
+
+      // Translucent floating bubble with subtle rim highlight
+      final fillPaint = Paint()
+        ..color = Colors.white.withOpacity(alpha)
+        ..style = PaintingStyle.fill;
+      canvas.drawCircle(Offset(xPos, yPos), p.radius, fillPaint);
+
+      final rimPaint = Paint()
+        ..color = Colors.white.withOpacity((alpha * 1.4).clamp(0.0, 0.3))
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.0;
+      canvas.drawCircle(Offset(xPos, yPos), p.radius, rimPaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _HeaderParticlePainter oldDelegate) {
+    return oldDelegate.progress != progress;
   }
 }

@@ -22,6 +22,7 @@ import 'package:rsia_employee_app/screen/menu/lembur.dart';
 import 'package:rsia_employee_app/screen/menu/lembur_history.dart';
 import 'package:rsia_employee_app/screen/menu/approval_lembur.dart';
 import 'package:rsia_employee_app/screen/menu/presensi_dokter.dart';
+import 'package:rsia_employee_app/screen/menu/presensi_dokter_dpjp.dart';
 import 'package:rsia_employee_app/screen/menu/jadwal_pegawai.dart';
 import 'package:rsia_employee_app/screen/menu/pengajuan_jadwal_tambahan.dart';
 import 'package:rsia_employee_app/screen/menu/approval_jadwal_tambahan.dart';
@@ -163,6 +164,11 @@ class MenuNavigator {
       case 'dokter_presensi':
       case 'menu_presensi_dokter':
         return const PresensiDokter();
+      case 'presensi_dokter_dpjp':
+      case 'dokter_dpjp':
+      case 'menu_presensi_dpjp':
+      case 'menu_presensi_dokter_dpjp':
+        return const PresensiDokterDpjpScreen();
       case 'menu_pemeliharaan_inventaris':
       case 'pemeliharaan_inventaris':
         return const PemeliharaanInventaris();

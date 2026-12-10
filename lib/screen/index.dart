@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'package:rsia_employee_app/api/request.dart';
@@ -21,6 +22,7 @@ import 'package:rsia_employee_app/screen/menu/pengajuan_jadwal.dart';
 import 'package:rsia_employee_app/screen/menu/surat_eksternal/surat_eksternal_add_screen.dart';
 import 'package:rsia_employee_app/screen/menu/surat_internal/surat_internal_add_screen.dart';
 import 'package:rsia_employee_app/screen/menu/presensi_dokter.dart';
+import 'package:rsia_employee_app/screen/menu/presensi_dokter_dpjp.dart';
 import 'package:rsia_employee_app/screen/menu/lapor_ikp_form.dart';
 import 'package:animations/animations.dart';
 
@@ -45,21 +47,23 @@ class _IndexScreenState extends State<IndexScreen>
   List<dynamic> _userMenus = [];
   bool _isMenuLoading = true;
   Map<String, dynamic>? _selectedSubMenu;
+  String? _userPhoto;
 
   @override
   void initState() {
     super.initState();
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     _getBioAndSubscribeIT();
     _initializeFirebase();
     _checkForUpdate();
 
     _animationController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 250),
+      duration: const Duration(milliseconds: 420),
     );
     _expandAnimation = CurvedAnimation(
       parent: _animationController,
-      curve: Curves.easeInOut,
+      curve: Curves.easeOutCubic,
     );
 
     _fetchUserMenus();
@@ -126,6 +130,13 @@ class _IndexScreenState extends State<IndexScreen>
         }
 
         if (userData is Map) {
+          if (userData['photo'] != null && userData['photo'].toString().trim().isNotEmpty) {
+            if (mounted) {
+              setState(() {
+                _userPhoto = userData['photo'].toString().trim();
+              });
+            }
+          }
           // Use 'dep' relationship object instead of 'departemen' string field
           var depObj = userData['dep'];
           String deptName =
@@ -259,15 +270,16 @@ class _IndexScreenState extends State<IndexScreen>
         }
       },
       child: AnnotatedRegion<SystemUiOverlayStyle>(
-        value: SystemUiOverlayStyle(
+        value: const SystemUiOverlayStyle(
           statusBarColor: Colors.transparent,
           statusBarIconBrightness: Brightness.light,
-          systemNavigationBarColor: Colors.white,
+          systemNavigationBarColor: Colors.transparent,
+          systemNavigationBarDividerColor: Colors.transparent,
           systemNavigationBarIconBrightness: Brightness.dark,
+          systemNavigationBarContrastEnforced: false,
         ),
         child: Scaffold(
           extendBody: true,
-          floatingActionButton: _buildMainFab(),
           body: Stack(
             children: [
               PageTransitionSwitcher(
@@ -281,10 +293,53 @@ class _IndexScreenState extends State<IndexScreen>
                     child: child,
                   );
                 },
-                child: Padding(
+                child: KeyedSubtree(
                   key: ValueKey<int>(_selectedNavbar),
-                  padding: const EdgeInsets.only(bottom: 10),
                   child: navigationItems[_selectedNavbar]['widget'] as Widget,
+                ),
+              ),
+
+              // Subtle bottom blur & fade behind the floating navigation pill
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: MediaQuery.of(context).padding.bottom + 88,
+                child: IgnorePointer(
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ShaderMask(
+                        shaderCallback: (rect) => const LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [Colors.transparent, Colors.black],
+                          stops: [0.0, 0.55],
+                        ).createShader(rect),
+                        blendMode: BlendMode.dstIn,
+                        child: ClipRect(
+                          child: BackdropFilter(
+                            filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
+                            child: Container(color: Colors.transparent),
+                          ),
+                        ),
+                      ),
+                      Container(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [
+                              Colors.white.withOpacity(0.0),
+                              Colors.white.withOpacity(0.42),
+                              Colors.white.withOpacity(0.72),
+                            ],
+                            stops: const [0.0, 0.55, 1.0],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
 
@@ -317,15 +372,25 @@ class _IndexScreenState extends State<IndexScreen>
                         },
                       });
 
-                      bool accDokter = _hasAccess('menu_presensi_dokter') || accPresensi;
+                      bool accDpjp = _hasAccess('presensi_dokter_dpjp') ||
+                          _hasAccess('menu_presensi_dpjp') ||
+                          _hasAccess('menu_presensi_dokter_dpjp');
+                      bool accDokter = accDpjp || _hasAccess('menu_presensi_dokter') || accPresensi;
                       visibleItems.add({
                         'icon': Icons.medical_services_rounded,
-                        'label': 'Presensi Dokter',
+                        'label': accDpjp ? 'Presensi DPJP' : 'Presensi Dokter',
                         'color': accDokter ? Colors.redAccent : Colors.grey[400]!,
                         'disabled': !accDokter,
                         'onTap': () {
                           _toggleMenu();
-                          Navigator.push(context, MaterialPageRoute(builder: (context) => const PresensiDokter()));
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (context) => accDpjp
+                                  ? const PresensiDokterDpjpScreen()
+                                  : const PresensiDokter(),
+                            ),
+                          );
                         },
                       });
 
@@ -446,6 +511,7 @@ class _IndexScreenState extends State<IndexScreen>
                               }
                             },
                             index: i,
+                            totalCount: count,
                           );
                         }),
                       );
@@ -459,9 +525,10 @@ class _IndexScreenState extends State<IndexScreen>
                   alignment: Alignment.bottomCenter,
                   child: Padding(
                     padding: EdgeInsets.only(
-                        bottom: (Platform.isIOS ? 75.0 : 62.0) + 75.0), 
+                      bottom: MediaQuery.of(context).padding.bottom + 98.0,
+                    ),
                     child: AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 300),
+                      duration: const Duration(milliseconds: 280),
                       transitionBuilder: (child, animation) => ScaleTransition(
                         scale: CurvedAnimation(
                           parent: animation,
@@ -478,7 +545,7 @@ class _IndexScreenState extends State<IndexScreen>
                               onTap: _selectedSubMenu!['onTap'] as VoidCallback,
                               child: Container(
                                 constraints: const BoxConstraints(
-                                  maxWidth: 150,
+                                  maxWidth: 185,
                                 ),
                                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                                 decoration: BoxDecoration(
@@ -535,28 +602,6 @@ class _IndexScreenState extends State<IndexScreen>
             ],
           ),
           bottomNavigationBar: _buildBottomNavigationBar(),
-          floatingActionButtonLocation:
-              FloatingActionButtonLocation.centerDocked,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildMainFab() {
-    return FloatingActionButton(
-      heroTag: 'mn-fab',
-      onPressed: _toggleMenu,
-      backgroundColor: primaryColor,
-      elevation: 4,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(100),
-      ),
-      child: RotationTransition(
-        turns: Tween(begin: 0.0, end: 0.125).animate(_expandAnimation),
-        child: const Icon(
-          Icons.add_circle,
-          size: 36,
-          color: Colors.white,
         ),
       ),
     );
@@ -569,42 +614,66 @@ class _IndexScreenState extends State<IndexScreen>
     required double angle, // in degrees
     required VoidCallback onTap,
     required int index,
+    required int totalCount,
     required bool isSelected,
   }) {
-    double radius = 140.0; // Ample radius to give clean gaps between all icons
-    double radians = angle * math.pi / 180.0;
-    double appBarHeight = Platform.isIOS ? 75 : 62;
-    double x = radius * math.cos(radians);
-    double y = radius * math.sin(radians);
+    const double radius = 136.0; // Balanced spacing without touching center pill
+    final double radians = angle * math.pi / 180.0;
+    final double centerY = MediaQuery.of(context).padding.bottom + 52.0;
+    final double targetX = radius * math.cos(radians);
+    final double targetY = radius * math.sin(radians);
+
+    // Center-out staggered interval: middle items bloom first, side items fan out symmetrically
+    final double mid = (totalCount - 1) / 2.0;
+    final double maxDist = mid > 0 ? mid : 1.0;
+    final double normDist = (index - mid).abs() / maxDist; // 0 (center) -> 1 (edges)
+    final double start = normDist * 0.42;
+    final double end = math.min(1.0, start + 0.58);
+
+    final Animation<double> itemAnim = CurvedAnimation(
+      parent: _animationController,
+      curve: Interval(start, end, curve: Curves.easeOutBack),
+    );
+    final Animation<double> opacityAnim = CurvedAnimation(
+      parent: _animationController,
+      curve: Interval(start, math.min(1.0, start + 0.25), curve: Curves.easeOut),
+    );
 
     return Align(
       alignment: Alignment.bottomCenter,
-      child: Transform.translate(
-        offset: Offset(x, -(y + appBarHeight + 20)),
-        child: ScaleTransition(
-          scale: _expandAnimation,
-          child: FadeTransition(
-            opacity: _expandAnimation,
-            child: AnimatedScale(
-              scale: isSelected ? 1.25 : 1.0,
-              duration: const Duration(milliseconds: 250),
-              curve: Curves.easeOutBack,
-              child: FloatingActionButton.small(
-                heroTag: 'sub-fab-$index',
-                onPressed: onTap,
-                backgroundColor: isSelected ? color : Colors.white,
-                foregroundColor: isSelected ? Colors.white : color,
-                elevation: isSelected ? 8 : 4,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(100),
-                  side: BorderSide(
-                    color: isSelected ? Colors.white : color.withOpacity(0.5),
-                    width: isSelected ? 2.0 : 3.0,
-                  ),
-                ),
-                child: Icon(icon, size: 20),
+      child: AnimatedBuilder(
+        animation: _animationController,
+        builder: (context, child) {
+          final double t = itemAnim.value.clamp(0.0, 1.15);
+          return Transform.translate(
+            offset: Offset(targetX * t, -(centerY + targetY * t)),
+            child: Transform.scale(
+              scale: itemAnim.value.clamp(0.0, 1.2),
+              child: Opacity(
+                opacity: opacityAnim.value.clamp(0.0, 1.0),
+                child: child,
               ),
             ),
+          );
+        },
+        child: AnimatedScale(
+          scale: isSelected ? 1.22 : 1.0,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutBack,
+          child: FloatingActionButton.small(
+            heroTag: 'sub-fab-$index',
+            onPressed: onTap,
+            backgroundColor: isSelected ? color : Colors.white,
+            foregroundColor: isSelected ? Colors.white : color,
+            elevation: isSelected ? 8 : 4,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(100),
+              side: BorderSide(
+                color: isSelected ? Colors.white : color.withOpacity(0.55),
+                width: isSelected ? 2.0 : 2.5,
+              ),
+            ),
+            child: Icon(icon, size: 20),
           ),
         ),
       ),
@@ -612,75 +681,223 @@ class _IndexScreenState extends State<IndexScreen>
   }
 
   Widget _buildBottomNavigationBar() {
-    const radius = Radius.circular(24);
-
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: const BorderRadius.only(
-          topLeft: radius,
-          topRight: radius,
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 14),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              height: 62,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(36),
+                boxShadow: [
+                  BoxShadow(
+                    color: const Color(0xFF0F172A).withOpacity(0.10),
+                    blurRadius: 24,
+                    spreadRadius: 0,
+                    offset: const Offset(0, 8),
+                  ),
+                  BoxShadow(
+                    color: primaryColor.withOpacity(0.10),
+                    blurRadius: 12,
+                    offset: const Offset(0, 3),
+                  ),
+                ],
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(36),
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withOpacity(0.95),
+                      borderRadius: BorderRadius.circular(36),
+                      border: Border.all(
+                        color: const Color(0xFFE2E8F0),
+                        width: 1.2,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        _buildNavItem(
+                          activeIcon: Icons.home_rounded,
+                          inactiveIcon: Icons.home_outlined,
+                          label: 'Home',
+                          index: 0,
+                        ),
+                        const SizedBox(width: 8),
+                        _buildCenterMenuButton(),
+                        const SizedBox(width: 8),
+                        _buildProfileNavItem(1),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.06),
-            offset: const Offset(0, -4),
-            blurRadius: 16,
-          ),
-        ],
       ),
-      child: ClipRRect(
-        borderRadius: const BorderRadius.only(
-          topLeft: radius,
-          topRight: radius,
+    );
+  }
+
+  Widget _buildCenterMenuButton() {
+    return GestureDetector(
+      onTap: _toggleMenu,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+        width: 48,
+        height: 48,
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: _isMenuOpen
+                ? [const Color(0xFFEF4444), const Color(0xFFDC2626)]
+                : [primaryColor, const Color(0xFF0284C7)],
+          ),
+          shape: BoxShape.circle,
+          boxShadow: [
+            BoxShadow(
+              color: (_isMenuOpen ? const Color(0xFFEF4444) : primaryColor)
+                  .withOpacity(0.12),
+              blurRadius: 3,
+              spreadRadius: 0,
+              offset: const Offset(0, 1),
+            ),
+          ],
         ),
-        child: BottomAppBar(
-          color: Colors.white,
-          elevation: 0,
-          shape: const CircularNotchedRectangle(),
-          notchMargin: 8.0,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          height: Platform.isIOS ? 75 : 62,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
-            children: <Widget>[
-              _buildNavItem(Icons.home_filled, "Home", 0),
-              const SizedBox(width: 48), // Space for FAB
-              _buildNavItem(Icons.person, "Profile", 1),
-            ],
+        child: Center(
+          child: RotationTransition(
+            turns: Tween(begin: 0.0, end: 0.125).animate(_expandAnimation),
+            child: const Icon(
+              Icons.add_rounded,
+              size: 28,
+              color: Colors.white,
+            ),
           ),
         ),
       ),
     );
   }
 
-  Widget _buildNavItem(IconData icon, String label, int index) {
-    bool isSelected = _selectedNavbar == index;
-    return InkWell(
-      onTap: () => _changeSelectedNavbar(index),
-      borderRadius: BorderRadius.circular(20),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        decoration: isSelected
-            ? BoxDecoration(
-                color: primaryColor.withOpacity(0.1),
-                borderRadius: BorderRadius.circular(20),
-              )
-            : null,
+  Widget _buildNavItem({
+    required IconData activeIcon,
+    required IconData inactiveIcon,
+    required String label,
+    required int index,
+  }) {
+    final bool isSelected = _selectedNavbar == index && !_isMenuOpen;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        if (_isMenuOpen) _toggleMenu();
+        _changeSelectedNavbar(index);
+      },
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+        height: 46,
+        padding: EdgeInsets.symmetric(horizontal: isSelected ? 18 : 16),
+        decoration: BoxDecoration(
+          color: isSelected ? primaryColor.withOpacity(0.11) : Colors.transparent,
+          borderRadius: BorderRadius.circular(26),
+        ),
         child: Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
-              icon,
-              color: isSelected ? primaryColor : Colors.grey[400],
-              size: 28,
+              isSelected ? activeIcon : inactiveIcon,
+              color: isSelected ? primaryColor : const Color(0xFF64748B),
+              size: 24,
             ),
             if (isSelected) ...[
-              const SizedBox(width: 8),
+              const SizedBox(width: 7),
               Text(
                 label,
                 style: TextStyle(
                   color: primaryColor,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildProfileNavItem(int index) {
+    final bool isSelected = _selectedNavbar == index && !_isMenuOpen;
+    final bool hasPhoto = _userPhoto != null && _userPhoto!.isNotEmpty;
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        if (_isMenuOpen) _toggleMenu();
+        _changeSelectedNavbar(index);
+      },
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+        height: 46,
+        padding: EdgeInsets.symmetric(horizontal: isSelected ? 16 : 14),
+        decoration: BoxDecoration(
+          color: isSelected ? primaryColor.withOpacity(0.11) : Colors.transparent,
+          borderRadius: BorderRadius.circular(26),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 28,
+              height: 28,
+              padding: const EdgeInsets.all(1.5),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: isSelected ? primaryColor : const Color(0xFFCBD5E1),
+                  width: isSelected ? 2.0 : 1.3,
+                ),
+              ),
+              child: ClipOval(
+                child: hasPhoto
+                    ? Image.network(
+                        photoUrl + _userPhoto!,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) => Container(
+                          color: const Color(0xFFF1F5F9),
+                          child: Icon(
+                            Icons.person_rounded,
+                            size: 16,
+                            color: isSelected ? primaryColor : const Color(0xFF64748B),
+                          ),
+                        ),
+                      )
+                    : Container(
+                        color: const Color(0xFFF1F5F9),
+                        child: Icon(
+                          Icons.person_rounded,
+                          size: 16,
+                          color: isSelected ? primaryColor : const Color(0xFF64748B),
+                        ),
+                      ),
+              ),
+            ),
+            if (isSelected) ...[
+              const SizedBox(width: 7),
+              Text(
+                'Profil',
+                style: TextStyle(
+                  color: primaryColor,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13,
                 ),
               ),
             ],

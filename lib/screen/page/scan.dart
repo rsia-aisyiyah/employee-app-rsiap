@@ -1,8 +1,7 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:qr_code_scanner_plus/qr_code_scanner_plus.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:rsia_employee_app/api/request.dart';
 import 'package:rsia_employee_app/config/colors.dart';
@@ -16,23 +15,17 @@ class QRAttendanceScanPage extends StatefulWidget {
 }
 
 class _QRAttendanceScanPageState extends State<QRAttendanceScanPage> {
-  final GlobalKey qrKey = GlobalKey(debugLabel: 'QR');
+  final MobileScannerController _scannerController = MobileScannerController(
+    detectionSpeed: DetectionSpeed.normal,
+    facing: CameraFacing.back,
+    torchEnabled: false,
+  );
 
-  Barcode? result;
   bool isLoading = false;
   bool isProcessing = false;
   bool isFlashOn = false;
-  QRViewController? controller;
-
-  @override
-  void reassemble() {
-    super.reassemble();
-    if (Platform.isAndroid) {
-      controller?.pauseCamera();
-    } else if (Platform.isIOS) {
-      controller?.resumeCamera();
-    }
-  }
+  double _zoomScale = 0.0; // Normalized 0.0 (1x) .. 1.0 (max zoom)
+  double _baseZoomScale = 0.0;
 
   void _handleAttendance(String qrCode) async {
     if (isProcessing) return;
@@ -42,7 +35,7 @@ class _QRAttendanceScanPageState extends State<QRAttendanceScanPage> {
     });
 
     try {
-      controller?.pauseCamera();
+      await _scannerController.stop();
       var res =
           await Api().postData({'no_surat': qrCode}, '/undangan/kehadiran');
       var body = json.decode(res.body);
@@ -64,10 +57,12 @@ class _QRAttendanceScanPageState extends State<QRAttendanceScanPage> {
           msg = body['message'];
         }
         Msg.error(context, msg);
-        // Beri jeda sejenak sebelum kamera aktif kembali agar tidak langsung scan ulang
         await Future.delayed(const Duration(seconds: 2));
         if (mounted) {
-          controller?.resumeCamera();
+          await _scannerController.start();
+          if (_zoomScale > 0) {
+            await _scannerController.setZoomScale(_zoomScale);
+          }
           setState(() {
             isProcessing = false;
             isLoading = false;
@@ -79,7 +74,10 @@ class _QRAttendanceScanPageState extends State<QRAttendanceScanPage> {
         Msg.error(context, 'Gagal terhubung ke server');
         await Future.delayed(const Duration(seconds: 2));
         if (mounted) {
-          controller?.resumeCamera();
+          await _scannerController.start();
+          if (_zoomScale > 0) {
+            await _scannerController.setZoomScale(_zoomScale);
+          }
           setState(() {
             isProcessing = false;
             isLoading = false;
@@ -96,8 +94,7 @@ class _QRAttendanceScanPageState extends State<QRAttendanceScanPage> {
       openAppSettings();
       return;
     }
-    final result = await [Permission.camera].request();
-    if (result[Permission.camera]!.isGranted) return;
+    await [Permission.camera].request();
   }
 
   @override
@@ -106,19 +103,32 @@ class _QRAttendanceScanPageState extends State<QRAttendanceScanPage> {
     _requestPermission();
   }
 
+  Future<void> _setZoom(double value) async {
+    final clamped = value.clamp(0.0, 1.0);
+    setState(() {
+      _zoomScale = clamped;
+    });
+    try {
+      await _scannerController.setZoomScale(clamped);
+    } catch (_) {}
+  }
+
   void _toggleFlashlight() async {
     try {
-      await controller?.toggleFlash();
-      final status = await controller?.getFlashStatus();
+      await _scannerController.toggleTorch();
       setState(() {
-        isFlashOn = status ?? !isFlashOn;
+        isFlashOn = !isFlashOn;
       });
     } catch (_) {}
   }
 
   void _flipCamera() async {
     try {
-      await controller?.flipCamera();
+      await _scannerController.switchCamera();
+      setState(() {
+        _zoomScale = 0.0;
+        isFlashOn = false;
+      });
     } catch (_) {}
   }
 
@@ -126,24 +136,47 @@ class _QRAttendanceScanPageState extends State<QRAttendanceScanPage> {
   Widget build(BuildContext context) {
     final scanArea = (MediaQuery.of(context).size.width < 400 ||
             MediaQuery.of(context).size.height < 400)
-        ? 260.0
-        : 320.0;
+        ? 250.0
+        : 300.0;
 
     return Scaffold(
       backgroundColor: Colors.black,
       body: Stack(
         children: [
-          // Camera QR View
-          QRView(
-            key: qrKey,
-            onQRViewCreated: _onQRViewCreated,
-            overlay: QrScannerOverlayShape(
-              borderColor: primaryColor,
-              borderRadius: 24,
-              borderLength: 40,
-              borderWidth: 6,
-              cutOutSize: scanArea,
-              overlayColor: Colors.black.withOpacity(0.65),
+          // Camera QR View with Pinch-to-Zoom
+          GestureDetector(
+            onScaleStart: (_) {
+              _baseZoomScale = _zoomScale;
+            },
+            onScaleUpdate: (details) {
+              if ((details.scale - 1.0).abs() > 0.02) {
+                final next = _baseZoomScale + (details.scale - 1.0) * 0.45;
+                _setZoom(next);
+              }
+            },
+            child: MobileScanner(
+              controller: _scannerController,
+              onDetect: (capture) {
+                if (isProcessing) return;
+                for (final barcode in capture.barcodes) {
+                  final code = barcode.rawValue;
+                  if (code != null && code.isNotEmpty) {
+                    _handleAttendance(code);
+                    break;
+                  }
+                }
+              },
+            ),
+          ),
+
+          // Darkened Overlay with Rounded Corner Cutout
+          IgnorePointer(
+            child: CustomPaint(
+              size: MediaQuery.of(context).size,
+              painter: _ScannerOverlayPainter(
+                cutOutSize: scanArea,
+                borderColor: primaryColor,
+              ),
             ),
           ),
 
@@ -159,7 +192,7 @@ class _QRAttendanceScanPageState extends State<QRAttendanceScanPage> {
                     child: Container(
                       padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
-                        color: Colors.black.withOpacity(0.4),
+                        color: Colors.black.withOpacity(0.45),
                         shape: BoxShape.circle,
                         border:
                             Border.all(color: Colors.white.withOpacity(0.2)),
@@ -202,7 +235,7 @@ class _QRAttendanceScanPageState extends State<QRAttendanceScanPage> {
 
           // Instruction Pill above scanning area
           Positioned(
-            top: MediaQuery.of(context).padding.top + 70,
+            top: MediaQuery.of(context).padding.top + 68,
             left: 20,
             right: 20,
             child: Center(
@@ -221,7 +254,7 @@ class _QRAttendanceScanPageState extends State<QRAttendanceScanPage> {
                         color: primaryColor, size: 16),
                     const SizedBox(width: 8),
                     const Text(
-                      "Posisikan QR tepat di tengah bingkai",
+                      "Cubit layar atau geser zoom jika QR jauh",
                       style: TextStyle(
                         color: Colors.white,
                         fontSize: 12,
@@ -234,14 +267,73 @@ class _QRAttendanceScanPageState extends State<QRAttendanceScanPage> {
             ),
           ),
 
-          // Bottom Controls Dock
+          // Bottom Zoom Controls + Controls Dock
           Positioned(
-            bottom: 40,
-            left: 24,
-            right: 24,
+            bottom: MediaQuery.of(context).padding.bottom + 24,
+            left: 20,
+            right: 20,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                // Zoom Control Bar
+                Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0F172A).withOpacity(0.78),
+                    borderRadius: BorderRadius.circular(24),
+                    border: Border.all(color: Colors.white.withOpacity(0.14)),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        children: [
+                          GestureDetector(
+                            onTap: () => _setZoom(_zoomScale - 0.15),
+                            child: const Icon(Icons.zoom_out_rounded,
+                                color: Colors.white70, size: 20),
+                          ),
+                          Expanded(
+                            child: SliderTheme(
+                              data: SliderTheme.of(context).copyWith(
+                                activeTrackColor: primaryColor,
+                                inactiveTrackColor:
+                                    Colors.white.withOpacity(0.2),
+                                thumbColor: Colors.white,
+                                overlayColor: primaryColor.withOpacity(0.2),
+                                trackHeight: 3,
+                                thumbShape: const RoundSliderThumbShape(
+                                    enabledThumbRadius: 7),
+                              ),
+                              child: Slider(
+                                value: _zoomScale,
+                                min: 0.0,
+                                max: 1.0,
+                                onChanged: _setZoom,
+                              ),
+                            ),
+                          ),
+                          GestureDetector(
+                            onTap: () => _setZoom(_zoomScale + 0.15),
+                            child: const Icon(Icons.zoom_in_rounded,
+                                color: Colors.white70, size: 20),
+                          ),
+                          const SizedBox(width: 8),
+                          // Preset quick chips
+                          _buildZoomPreset('1x', 0.0),
+                          const SizedBox(width: 4),
+                          _buildZoomPreset('2x', 0.35),
+                          const SizedBox(width: 4),
+                          _buildZoomPreset('3x', 0.70),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+
+                // Torch & Flip Dock
                 Container(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
@@ -338,7 +430,7 @@ class _QRAttendanceScanPageState extends State<QRAttendanceScanPage> {
                     ],
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 Text(
                   "Presensi kehadiran tercatat otomatis setelah kode terbaca",
                   style: TextStyle(
@@ -405,18 +497,117 @@ class _QRAttendanceScanPageState extends State<QRAttendanceScanPage> {
     );
   }
 
-  void _onQRViewCreated(QRViewController controller) {
-    this.controller = controller;
-    controller.scannedDataStream.listen((scanData) {
-      if (!isProcessing && scanData.code != null && scanData.code!.isNotEmpty) {
-        _handleAttendance(scanData.code!);
-      }
-    });
+  Widget _buildZoomPreset(String label, double targetScale) {
+    final bool isActive = (_zoomScale - targetScale).abs() < 0.08;
+    return GestureDetector(
+      onTap: () => _setZoom(targetScale),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: isActive ? primaryColor : Colors.white.withOpacity(0.12),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: isActive ? Colors.black : Colors.white,
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+    );
   }
 
   @override
   void dispose() {
-    controller?.dispose();
+    _scannerController.dispose();
     super.dispose();
+  }
+}
+
+class _ScannerOverlayPainter extends CustomPainter {
+  final double cutOutSize;
+  final Color borderColor;
+
+  _ScannerOverlayPainter({
+    required this.cutOutSize,
+    required this.borderColor,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final double left = (size.width - cutOutSize) / 2;
+    final double top = (size.height - cutOutSize) / 2 - 24;
+    final Rect cutOutRect = Rect.fromLTWH(left, top, cutOutSize, cutOutSize);
+    final RRect cutOutRRect =
+        RRect.fromRectAndRadius(cutOutRect, const Radius.circular(24));
+
+    // Darkened surround with transparent cutout
+    final Path backgroundPath = Path()
+      ..addRect(Rect.fromLTWH(0, 0, size.width, size.height))
+      ..addRRect(cutOutRRect)
+      ..fillType = PathFillType.evenOdd;
+
+    canvas.drawPath(
+      backgroundPath,
+      Paint()..color = Colors.black.withOpacity(0.62),
+    );
+
+    // Corner brackets
+    final Paint cornerPaint = Paint()
+      ..color = borderColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 5.5
+      ..strokeCap = StrokeCap.round;
+
+    const double r = 24.0;
+    const double len = 36.0;
+
+    // Top-left
+    canvas.drawPath(
+      Path()
+        ..moveTo(left, top + len)
+        ..lineTo(left, top + r)
+        ..arcToPoint(Offset(left + r, top), radius: const Radius.circular(r))
+        ..lineTo(left + len, top),
+      cornerPaint,
+    );
+    // Top-right
+    canvas.drawPath(
+      Path()
+        ..moveTo(left + cutOutSize - len, top)
+        ..lineTo(left + cutOutSize - r, top)
+        ..arcToPoint(Offset(left + cutOutSize, top + r),
+            radius: const Radius.circular(r))
+        ..lineTo(left + cutOutSize, top + len),
+      cornerPaint,
+    );
+    // Bottom-right
+    canvas.drawPath(
+      Path()
+        ..moveTo(left + cutOutSize, top + cutOutSize - len)
+        ..lineTo(left + cutOutSize, top + cutOutSize - r)
+        ..arcToPoint(Offset(left + cutOutSize - r, top + cutOutSize),
+            radius: const Radius.circular(r))
+        ..lineTo(left + cutOutSize - len, top + cutOutSize),
+      cornerPaint,
+    );
+    // Bottom-left
+    canvas.drawPath(
+      Path()
+        ..moveTo(left + len, top + cutOutSize)
+        ..lineTo(left + r, top + cutOutSize)
+        ..arcToPoint(Offset(left, top + cutOutSize - r),
+            radius: const Radius.circular(r))
+        ..lineTo(left, top + cutOutSize - len),
+      cornerPaint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _ScannerOverlayPainter oldDelegate) {
+    return oldDelegate.cutOutSize != cutOutSize ||
+        oldDelegate.borderColor != borderColor;
   }
 }

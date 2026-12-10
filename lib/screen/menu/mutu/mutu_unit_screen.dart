@@ -1487,6 +1487,23 @@ class _MutuUnitScreenState extends State<MutuUnitScreen> {
             padding: const EdgeInsets.fromLTRB(14, 6, 14, 12),
             child: Row(
               children: [
+                if (isVerified) ...[
+                  Tooltip(
+                    message: 'Unlock Validasi',
+                    child: OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        minimumSize: const Size(40, 36),
+                        side: const BorderSide(color: Color(0xFFEF4444), width: 1.2),
+                        backgroundColor: const Color(0xFFFEF2F2),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      onPressed: () => _confirmUnlockValidation(item),
+                      child: const Icon(Icons.lock_open_rounded, size: 16, color: Color(0xFFDC2626)),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                ],
                 // Button 1: Validasi Angka
                 Expanded(
                   child: OutlinedButton.icon(
@@ -1748,39 +1765,59 @@ class _MutuUnitScreenState extends State<MutuUnitScreen> {
                     ),
                     const SizedBox(height: 16),
 
-                    // Save Button
-                    SizedBox(
-                      width: double.infinity,
-                      child: ElevatedButton(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: primaryColor,
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        ),
-                        onPressed: () async {
-                          final messenger = ScaffoldMessenger.of(context);
-                          Navigator.pop(ctx);
-                          final res = await MutuApi.storeValidasi(
-                            idInmut: item.idInmut,
-                            depId: _selectedUnit!.depId,
-                            bulan: _selectedBulan,
-                            tahun: _selectedTahun,
-                            numValidasi: numVal,
-                            denumValidasi: denumVal,
-                            status: 'verified',
-                            catatan: catatanController.text,
-                          );
-
-                          messenger.showSnackBar(
-                            SnackBar(
-                              content: Text(res['message'] ?? 'Validasi disimpan'),
-                              backgroundColor: res['success'] == true ? Colors.green : Colors.red,
+                    // Save & Unlock Buttons
+                    Row(
+                      children: [
+                        if (item.status == 'verified') ...[
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                              side: const BorderSide(color: Color(0xFFEF4444), width: 1.3),
+                              backgroundColor: const Color(0xFFFEF2F2),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                             ),
-                          );
-                          _fetchIndicators();
-                        },
-                        child: const Text('Simpan & Verifikasi', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
-                      ),
+                            icon: const Icon(Icons.lock_open_rounded, size: 17, color: Color(0xFFDC2626)),
+                            label: const Text('Unlock', style: TextStyle(color: Color(0xFFDC2626), fontWeight: FontWeight.w800)),
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              _confirmUnlockValidation(item);
+                            },
+                          ),
+                          const SizedBox(width: 10),
+                        ],
+                        Expanded(
+                          child: ElevatedButton(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: primaryColor,
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                            onPressed: () async {
+                              final messenger = ScaffoldMessenger.of(context);
+                              Navigator.pop(ctx);
+                              final res = await MutuApi.storeValidasi(
+                                idInmut: item.idInmut,
+                                depId: _selectedUnit!.depId,
+                                bulan: _selectedBulan,
+                                tahun: _selectedTahun,
+                                numValidasi: numVal,
+                                denumValidasi: denumVal,
+                                status: 'verified',
+                                catatan: catatanController.text,
+                              );
+
+                              messenger.showSnackBar(
+                                SnackBar(
+                                  content: Text(res['message'] ?? 'Validasi disimpan'),
+                                  backgroundColor: res['success'] == true ? Colors.green : Colors.red,
+                                ),
+                              );
+                              _fetchIndicators();
+                            },
+                            child: const Text('Simpan & Verifikasi', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -1790,6 +1827,65 @@ class _MutuUnitScreenState extends State<MutuUnitScreen> {
         );
       },
     );
+  }
+
+  Future<void> _confirmUnlockValidation(InmutValidationItem item) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Row(
+          children: [
+            Icon(Icons.lock_open_rounded, color: Color(0xFFDC2626)),
+            SizedBox(width: 8),
+            Text('Unlock Validasi?', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+          ],
+        ),
+        content: Text(
+          'Status validasi "${item.namaInmut}" akan dikembalikan ke Menunggu (Pending) agar data dapat diperbaiki/divalidasi ulang.',
+          style: const TextStyle(fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFDC2626),
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            icon: const Icon(Icons.lock_open_rounded, size: 16),
+            label: const Text('Ya, Unlock'),
+            onPressed: () => Navigator.pop(ctx, true),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    final messenger = ScaffoldMessenger.of(context);
+    final res = await MutuApi.storeValidasi(
+      idInmut: item.idInmut,
+      depId: _selectedUnit!.depId,
+      bulan: _selectedBulan,
+      tahun: _selectedTahun,
+      numValidasi: item.numValidasi > 0 ? item.numValidasi : item.sumNum,
+      denumValidasi: item.denumValidasi > 0 ? item.denumValidasi : item.sumDenum,
+      status: 'pending',
+      catatan: item.catatan ?? '',
+    );
+
+    if (!mounted) return;
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(res['success'] == true ? 'Kunci validasi berhasil dibuka' : (res['message'] ?? 'Gagal membuka kunci validasi')),
+        backgroundColor: res['success'] == true ? Colors.green : Colors.red,
+      ),
+    );
+    _fetchIndicators();
   }
 
   // ─── ANALISA & TINDAK LANJUT MODAL ─────────────────────────────────────────
